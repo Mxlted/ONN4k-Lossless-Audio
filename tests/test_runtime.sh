@@ -244,6 +244,10 @@ cat > "$POLICY" <<'EOF'
   </mixPort>
   <mixPort name="tunnel" flags="AUDIO_OUTPUT_FLAG_HW_AV_SYNC">
   </mixPort>
+  <mixPort name="tunnel compress offload" flags="AUDIO_OUTPUT_FLAG_HW_AV_SYNC" maxOpenCount="1">
+  </mixPort>
+  <mixPort name="direct pcm" role="source" maxOpenCount="3" maxActiveCount="3">
+  </mixPort>
   <devicePort tagName="HDMI Out" role="sink" />
   <surroundSound>
     <formats>
@@ -260,12 +264,26 @@ eq "$(grep -c 'format="AUDIO_FORMAT_DTS"' "$GEN_POLICY")" 3
 dts_profile='<profile name="dts raw" format="AUDIO_FORMAT_DTS" samplingRates="32000 44100 48000" channelMasks="AUDIO_CHANNEL_OUT_MONO AUDIO_CHANNEL_OUT_STEREO AUDIO_CHANNEL_OUT_5POINT1 AUDIO_CHANNEL_OUT_7POINT1" />'
 for port in "compress offload" "ms12 direct"; do
 	range="/name=\"$port\"/,/<\/mixPort>/"
+	grep "name=\"$port\"" "$GEN_POLICY" | grep -q 'maxOpenCount="2" maxActiveCount="1"' || die "missing second slot on $port"
+	for stale in 's/ maxOpenCount="2"//' 's/maxActiveCount="1"/maxActiveCount="2"/' 's/maxOpenCount="2"/maxOpenCount="1"/'; do
+		sed "$range { $stale; }" "$GEN_POLICY" > "$root/single"
+		if policy_complete "$root/single"; then die "accepted wrong output limits on $port"; fi
+		"$real_bb" awk -f "$MODDIR/common/policy.awk" "$root/single" > "$root/repaired"
+		policy_complete "$root/repaired" || die "could not fix output limits on $port"
+	done
 	sed -n "$range p" "$GEN_POLICY" | grep -Fq "$dts_profile" || die "missing 7.1 DTS on $port"
 	sed "$range { /name=\"dts raw\"/d; }" "$GEN_POLICY" > "$root/missing-dts"
 	if policy_complete "$root/missing-dts"; then die "accepted missing DTS on $port"; fi
 	"$real_bb" awk -f "$MODDIR/common/policy.awk" "$root/missing-dts" > "$root/repaired"
 	cmp "$GEN_POLICY" "$root/repaired" || die "failed to repair just $port"
 done
+grep -q 'name="tunnel compress offload".* maxOpenCount="1">' "$GEN_POLICY" || die "tunneled output changed"
+grep -q 'name="direct pcm".* maxOpenCount="3" maxActiveCount="3">' "$GEN_POLICY" || die "PCM changed"
+for malformed in 'maxOpenCount="c"' 'maxOpenCount="2" maxOpenCount="1"'; do
+	sed "s/maxOpenCount=\"2\"/$malformed/" "$GEN_POLICY" > "$root/bad-limit"
+	if "$real_bb" awk -f "$MODDIR/common/policy.awk" "$root/bad-limit" >/dev/null; then die "invalid port limit"; fi
+done
+echo "Paired passthrough slots, active limit and unchanged tunnel/PCM ports passed"
 # The 7.1 mask must belong to plain DTS, even if DTS-HD supports it too.
 sed '/name="dts raw"/s/ AUDIO_CHANNEL_OUT_7POINT1//' "$GEN_POLICY" > "$root/dts51"
 if policy_complete "$root/dts51"; then die "accepted 5.1-only DTS"; fi
@@ -652,6 +670,93 @@ EOF
 	: > "$root/requests"
 )
 echo "App-independent Home and direct switches, active SPDIF and concurrent PCM passed"
+
+# The second player can keep its own paused output open. Exercise both
+# directions, including a new port after a seek and a same-port resume.
+(
+	printf 'com.plexapp.android\000' > "$PROC/42/cmdline"
+	printf 'com.stremio.one:video\000' > "$PROC/50/cmdline"
+	sed -e 's/42 /50 /' -e 's/73 /81 /' -e 's/101 /109 /' "$root/offload" > "$root/truehd"
+	sed '/ENUM/d' "$root/plex" > "$root/ddp"
+	rm -f "$STATE/home.attempt"
+	: > "$root/requests"
+	echo 'topResumedActivity=ActivityRecord{ab12 u0 com.stremio.one/.Player t2}' > "$root/tasks"
+	cat "$root/ddp" "$root/truehd" > "$root/audio"
+	check_home com.plexapp.android tv.launcher
+	eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73 com.plexapp.android"
+	echo 'topResumedActivity=ActivityRecord{ab12 u0 com.plexapp.android/.Player t1}' > "$root/tasks"
+	sed 's/109 P /110 I /' "$root/audio" > "$root/after_seek"
+	check_home com.stremio.one tv.launcher
+	eq "$(wc -l < "$root/requests")" 3
+	eq "$(tail -n 1 "$root/requests")" "/system/bin PausedTrack 50 81 com.stremio.one 91234"
+	rm "$root/after_seek" "$STATE/home.attempt"
+	: > "$root/requests"
+	for change in active unknown same; do
+		cat "$root/truehd" > "$root/audio"
+		case "$change" in
+		active) sed -e 's/0 are active/1 are active/' -e 's/ no / yes /' -e 's/ P / A /' "$root/ddp" ;;
+		unknown) sed 's/42 /99 /' "$root/ddp" ;;
+		same) sed 's/42 /50 /' "$root/ddp" ;;
+		esac >> "$root/audio"
+		check_home com.stremio.one tv.launcher
+		[ ! -s "$root/requests" ] && [ ! -e "$STATE/home.attempt" ] || die "unsafe second owner: $change"
+		if [ "$change" = active ]; then
+			eq "$(cat "$STATE/home.result")" "Skipped (active HDMI bitstream)"
+			eq "$(paused_for_client 4 com.stremio.one)" ""
+			cp "$root/audio" "$root/plex-started"
+		fi
+	done
+	# A destination which starts between confirmations must win, even
+	# if the original paused row still looks identical.
+	(
+		cp "$root/truehd" "$root/audio"
+		waited=0
+		# shellcheck disable=SC2329 # used by the candidate loop
+		sleep() {
+			waited=$((waited+1))
+			if [ "$waited" = 2 ]; then cp "$root/plex-started" "$root/audio"; fi
+		}
+		check_home com.stremio.one tv.launcher
+		[ ! -s "$root/requests" ] && [ ! -e "$STATE/home.attempt" ] || die "interrupted new bitstream"
+		eq "$(cat "$STATE/home.result")" "Skipped (active HDMI bitstream)"
+	)
+	# A paused older player is still visible when the player we just
+	# left takes a little longer to pause. Do not confuse this with an
+	# already playing destination, even when both are the same format.
+	for transition in active pausing; do
+		cp "$root/ddp" "$root/audio"
+		sed -e 's/DOLBY_TRUEHD/E_AC3_JOC/' -e 's/Dolby TrueHD/Dolby Digital Plus/' "$root/truehd" > "$root/second-ddp"
+		case "$transition" in
+		active) sed -e 's/0 are active/1 are active/' -e 's/ no / yes /' -e 's/ P / A /' "$root/second-ddp" ;;
+		pausing) sed 's/ P / p /' "$root/second-ddp" ;;
+		esac >> "$root/audio"
+		(
+			waited=0
+			# shellcheck disable=SC2329 # playback continues through the first poll
+			sleep() {
+				waited=$((waited+1))
+				if [ "$waited" = 2 ]; then cat "$root/ddp" "$root/second-ddp" > "$root/audio"; fi
+			}
+			printf '[0,com.stremio.one/.Video,resume]\n[0,com.plexapp.android/.Player,resume]\n' | read_activities
+		)
+		eq "$(cat "$root/requests")" "/system/bin PausedTrack 50 81 com.stremio.one"
+		: > "$root/requests"
+		rm "$STATE/home.attempt"
+	done
+	for head in 00020A0F 00020A0F 00042B00; do
+		sed -e 's/Usg CT$/Usg CT  G db  L dB  R dB  VS dB   Server FrmCnt  FrmRdy/' \
+			-e "/109 P /s/$/     0     0     0     0  $head  384000  0/" "$root/truehd" > "$root/audio"
+		check_home com.stremio.one tv.launcher
+	done
+	eq "$(wc -l < "$root/requests")" 2
+	! grep -Eq '00020A0F|00042B00|com.plexapp|com.stremio' "$STATE/home.attempt" "$STATE/home.result" "$LOG" || die "leaked track"
+	rm "$STATE/home.attempt"
+	printf '%s:video\000' "$app" > "$PROC/42/cmdline"
+	cp "$root/sample" "$root/audio"
+	cp "$root/home-task" "$root/tasks"
+	: > "$root/requests"
+)
+echo "Two paused players, both switch directions, late pause, active destination, seek fallback and rapid resume passed"
 
 # Verify the mode toggle is conditional on both independent readings.
 : > "$root/modes"

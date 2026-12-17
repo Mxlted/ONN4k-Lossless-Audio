@@ -38,12 +38,41 @@ paused_output() {
 			"$BB" sed -n '/^audio source: /p' "$config" 2>/dev/null
 		fi
 		"$SYS/dumpsys" -t 4 media.audio_flinger 2>/dev/null
-	} | "$BB" awk -v report="${1:-0}" -v allow_pcm="${2:-0}" -f "$MODDIR/common/paused.awk"
+	} | "$BB" awk -v report="${1:-0}" -v allow_pcm="${2:-0}" -v candidates="${3:-0}" -f "$MODDIR/common/paused.awk"
 }
 
 client_package() {
 	[ -r "$PROC/$1/cmdline" ] || return 1
 	tr '\000' '\n' < "$PROC/$1/cmdline" | head -n 1 | cut -d: -f1
+}
+
+# The other player can remain paused for the entire round trip. Wait for
+# the previous player to pause, but leave a new bitstream alone. Never
+# guess between two tracks in the same app or an unidentified client.
+paused_for_client() {
+	local snapshot row owner selected=""
+	snapshot=$(paused_output "$1" 1 1)
+	case "$snapshot" in
+	"playing "*)
+		if [ "$(client_package "${snapshot#playing }")" = "$2" ]; then
+			echo "Skipped (active output)"
+		else
+			echo "Skipped (active HDMI bitstream)"
+		fi
+		return 0 ;;
+	[0-9]*' '*) ;;
+	*) printf '%s\n' "$snapshot"; return 0 ;;
+	esac
+	while IFS= read -r row; do
+		owner=$(client_package "${row%% *}") || owner=
+		[ -n "$owner" ] || { echo "Skipped (unknown client)"; return 0; }
+		[ "$owner" = "$2" ] || continue
+		[ -z "$selected" ] || { echo "Skipped (multiple paused HDMI tracks)"; return 0; }
+		selected=$row
+	done <<EOF
+$snapshot
+EOF
+	printf '%s\n' "${selected:-Skipped (different client)}"
 }
 
 recover_paused_track() {
@@ -61,7 +90,7 @@ check_seek_result() {
 	# pause if two further observations confirm HDMI is still encoded.
 	while :; do
 		sleep 2
-		after=$(paused_output 4 1)
+		after=$(paused_for_client 4 "$previous")
 		case "$after" in
 		PCM) result="Seek requested, HDMI reports PCM"; return 0 ;;
 		"$pid $session "*) ;;
@@ -131,7 +160,7 @@ check_home_candidate() {
 			return 0
 		fi
 		home_foreground "$home" "$previous" || { home_result "Skipped (foreground changed or PiP)"; return 0; }
-		sample=$(paused_output 2 1)
+		sample=$(paused_for_client 2 "$previous")
 		case "$sample" in
 		"Skipped (active output)"|"No paused HDMI track"|"AudioFlinger unavailable")
 			if [ "$checks" -lt "$((limit-1))" ] && { [ -z "$first" ] || [ "$sample" = "Skipped (active output)" ]; }; then
@@ -140,17 +169,13 @@ check_home_candidate() {
 			fi
 			home_result "$sample"
 			return 0 ;;
-		[0-9]*' '*[0-9]) ;;
+		[0-9]*' '*[0-9A-Fa-f]) ;;
 		*) home_result "${sample:-AudioFlinger unavailable}"; return 0 ;;
 		esac
 		pid=${sample%% *}
-		if [ "$(client_package "$pid")" != "$previous" ]; then
-			home_result "Skipped (different client)"
-			return 0
-		fi
 		if [ -z "$first" ]; then
 			first=$sample
-			# Keep only a digest of the PID, session and port across listener restarts.
+			# Digest the PID, session, port and optional playback head.
 			key=$(printf '%s' "$first" | "$BB" sha256sum | cut -d' ' -f1)
 			[ "${#key}" -eq 64 ] || return 0
 			if home_cooling_down "$key"; then

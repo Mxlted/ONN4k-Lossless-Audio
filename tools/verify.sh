@@ -71,7 +71,7 @@ postflash() {
 	esac
 	check "TrueHD enabled" test "$(getprop "$TRUEHD_PROP")" = true
 	check "Forced DD+ off" test "$(getprop "$FORCEDDP_PROP")" = false
-	check "Complete HDMI policy including 7.1 DTS on both mix ports" "$BB" awk -v verify=1 "$policy_awk" "$POLICY"
+	check "Complete HDMI policy including 7.1 DTS and two open / one active on both mix ports" "$BB" awk -v verify=1 "$policy_awk" "$POLICY"
 	check "Passthrough settings" grep -q Passthrough_Audio_Config "$AML_CONFIG"
 	check "DTS wrapper mounted" mounted "$AMLADECS"
 	check "DTS wrapper patch sites" wrapper_matches 4ff04060 0821 00bf00bf00bf

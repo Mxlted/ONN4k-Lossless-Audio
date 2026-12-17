@@ -5,6 +5,62 @@ revised ZIP (code 17) checks player capabilities and the paused HDMI track
 for all apps. It supports Home and direct app changes. The [recovery guide](playback-and-recovery.md#audio-after-pressing-home)
 describes the current behavior and opt-out.
 
+## Switching from Plex to Stremio
+
+On the US box with v2.4 code 17, pressing Home during Plex DD+ Atmos
+playback returned HDMI to stereo. Plex kept its paused E-AC-3 JOC track.
+Stremio opened a 48 kHz TrueHD output. About 840 ms later, Plex reopened
+its offload output on a new port. Stremio logged an AudioTrack write
+failure (`-6`) and switched to PCM. Both titles were audible in this run.
+Hearing the second player did not establish that it kept Atmos.
+
+Android's [direct output selection](https://github.com/LineageOS/android_frameworks_av/blob/lineage-21.0/services/audiopolicy/managerdefault/AudioPolicyManager.cpp#L1391-L1430)
+can reclaim an existing output when a profile has reached its open limit.
+The [profile limits](https://github.com/LineageOS/android_frameworks_av/blob/lineage-21.0/services/audiopolicy/common/managerdefinitions/include/IOProfile.h#L192-L223)
+distinguish open outputs from active ones. Version 2.4.1 sets
+`maxOpenCount="2"` and `maxActiveCount="1"` on the two non-tunneled
+passthrough profiles. It uses the same HAL and decoder as v2.4.
+
+With code 18 installed on the US box, Android reported two separate
+`compress offload` outputs. Plex stayed paused on its original port while
+Stremio played 48 kHz TrueHD. Both tracks appeared paused on Home and
+the listener released Stremio's output. Playback then followed this sequence.
+
+| Remote action | Selected HDMI signal |
+| --- | --- |
+| Start Plex | Dolby Digital Plus |
+| Home, then start Stremio | Dolby TrueHD |
+| Home, then resume Plex | Dolby Digital Plus |
+| Home, then resume Stremio | Dolby TrueHD on the same audio session |
+| Home, then play SmartTube | Stereo PCM |
+| Home, then return to Stremio | Dolby TrueHD on a new audio session |
+
+The viewer confirmed sound in both players and Atmos on return. Stremio
+was decoding 4K video at 24 fps after the last switch. These observations
+cover the tested titles on one US box. A direct shortcut, the Canadian
+firmware and two DTS titles were outside this playback test.
+
+Code 19 also covers a timing case found in simulation. With one old paused
+output still open, the departing player can be active or mid-pause at
+the first poll. The listener checks the active owner before deciding
+whether to keep waiting. It still requires two matching paused samples.
+After installing code 19 and rebooting, the same Plex → Stremio → Plex
+test again produced DD+ → TrueHD → DD+. The viewer confirmed sound and
+Atmos on return. The two outputs stayed separate, and the earlier write
+failure did not recur in the captured log.
+
+The public v2.4.1 ZIP (code 20) carries the same files as the tested
+code 19 ZIP. Only the version and version code in `module.prop` changed.
+
+For a repeatable test, start away from either end of each title. Use Home
+to switch without closing the video. Check DD+ on Plex, TrueHD on Stremio,
+then DD+ again after returning to Plex and pressing Play. Repeat on the
+same paused titles. Record the selected HDMI input and the active and
+paused outputs at each step. A PCM transition on Home is expected. PCM
+throughout an encoded title or a second app reclaiming its output while
+paused indicates a failed handoff. Check sound, picture, sync and the
+receiver's Atmos indicator separately.
+
 ## Plex and SmartTube
 
 Plex 2026.24.0 on the US onn 4K Pro removed its Android media session after

@@ -59,7 +59,7 @@ class PackageTests(unittest.TestCase):
             self.assertIn(b'v20 in=', archive.read(builder.DECODER))
             prop = dict(line.split('=', 1) for line in archive.read('module.prop').decode().splitlines())
             self.assertEqual(prop['id'], 'onn_lossless_passthrough')
-            self.assertEqual((prop['version'], prop['versionCode']), ('v2.4', '17'))
+            self.assertEqual((prop['version'], prop['versionCode']), ('v2.4.1', '20'))
         (self.module / 'kernel/t9015rate.ko').write_bytes(b'wrong kernel helper')
         with self.assertRaisesRegex(ValueError, 'kernel helper'):
             builder.build(self.root)

@@ -21,6 +21,21 @@ function add(fmt,    rate, name) {
     }
 }
 
+# A paused offload client can reopen its output when Android evicts it,
+# evicting the new player's track in turn. Keep a second slot available
+# for the handoff, but allow only one active stream on this port.
+function port_limit(attr, value,    token, pattern, rest) {
+    token = attr "=\"" value "\""
+    pattern = "[ \t]" attr "[ \t]*=[ \t]*\"[0-9]+\""
+    if (index($0, attr)) {
+        if (!match($0, pattern)) exit 1
+        rest = substr($0, RSTART + RLENGTH)
+        if (index(rest, attr)) exit 1
+        if (verify && substr($0, RSTART + 1, RLENGTH - 1) != token) failed = 1
+        if (!verify) sub(pattern, " " token)
+    } else if (verify || !sub(/>/, " " token ">")) failed = 1
+}
+
 # Media3 checks MKV A_DTS against plain DTS on each mix port. Read one
 # profile at a time so a wrapped tag works and a DTS-HD mask cannot count.
 function read_profiles(text,    end, tag) {
@@ -81,6 +96,11 @@ function finish() {
             match($0, /^[ \t]*/)
             indent = substr($0, 1, RLENGTH)
             if (done[section] || line ~ /HW_AV_SYNC/ || line ~ />.*</ || line !~ />/) exit 1
+            if (section == "compress" || section == "direct") {
+                if (line !~ /^[ \t]*<mixPort[ \t]/ || line ~ /\/>/ || line !~ />[ \t\r]*$/) exit 1
+                port_limit("maxOpenCount", 2)
+                port_limit("maxActiveCount", 1)
+            }
             if (line ~ /\/>/) {
                 if (verify || section != "hdmi" || !sub(/\/>[ \t]*$/, ">")) exit 1
                 print

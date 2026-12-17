@@ -1,19 +1,19 @@
-# Playback and recovery for v2.4
+# Playback and recovery
 
 [Install](#install) · [Home recovery](#audio-after-pressing-home) · [HAL recovery](#hal-recovery) · [ADB verification](#adb-verification) · [Removal](#removing-it)
 
 This release, earlier test builds and [upstream v2.3](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/tag/v2.3)
-share a Magisk module ID. The revised v2.4 ZIP uses version code 17. Flash it
-over the original v2.4 (code 16) or an earlier test build to update in place.
+share a Magisk module ID. Flash v2.4.1 (Magisk version code 20) over
+v2.4 or either v2.4.1 test build to update in place.
 
 ## Install
 
 1. Check your [firmware](../README.md#tested-on) and make sure Magisk is installed.
    Existing **Lossless Audio Passthrough** installs update in place.
    If you use the older **TrueHD/Atmos Passthrough** module, disable it and reboot first.
-2. Download [onn-lossless-passthrough-v2.4.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4/onn-lossless-passthrough-v2.4.zip)
-   or run `python build-zip.py` from the v2.4 checkout. Flash the module ZIP
-   in Magisk and reboot.
+2. Download [onn-lossless-passthrough-v2.4.1.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.1/onn-lossless-passthrough-v2.4.1.zip)
+   or run `python build-zip.py` from the v2.4.1 checkout. Flash the module
+   ZIP in Magisk and reboot.
 3. Audio cuts out briefly while the module restarts the audio services.
    Check the module description after boot. On a fresh install the module
    selects Passthrough. On subsequent boots it keeps your DroidAudio output
@@ -57,6 +57,22 @@ The first boot after re-enabling may still trip the interrupted-boot guard.
 The listener also checks direct app switches. Some paused players keep a
 Dolby or DTS stream open on HDMI. A stereo app can be playing normally in
 Android while the receiver is still locked to the previous format.
+
+### Switching between passthrough players
+
+Start the second title normally. The v2.4.1 audio policy lets
+two clients hold separate outputs on each of the `compress offload` and
+`ms12 direct` profiles. Each profile permits one active stream at a time.
+This lets a paused player keep its output while the next player starts.
+The limits on tunneled, mixer and direct PCM outputs are unchanged.
+
+If two bitstreams are paused, the listener checks for a single track
+belonging to the app just left. It waits for that player to finish pausing.
+If another player is already sending a bitstream, the listener leaves it
+alone. An unknown owner or two matching paused tracks in the same app
+cancel recovery. Keeping three passthrough players open on the same profile
+can still exhaust the two slots. Close an unused title with Back if needed.
+See [the Plex and Stremio test](stremio-resume.md#switching-from-plex-to-stremio).
 
 ### How the module chooses a recovery method
 
@@ -102,8 +118,10 @@ ambiguous owners and remote sessions. A return to the original app cancels
 pending recovery. The helper sends no global media keys and never sends Play.
 
 The log omits app names, media titles and playback positions. A 30-second
-cooldown limits attempts for the same track. It stores uptime and a digest
-of the process, session and port. Rebooting clears the file. Android player
+cooldown limits repeat attempts for the same pause. It stores uptime and
+a digest of the process, session, port and, when available, AudioFlinger's
+server frame counter. A changed counter lets a new pause on the same track
+qualify without waiting 30 seconds. Rebooting clears the file. Android player
 APIs, firmware and receiver behavior can vary. If switching leaves audio
 silent, exit the original video with Back. See [device tests and limitations](stremio-resume.md).
 
@@ -113,9 +131,10 @@ If there is sound but the screen is black, back out and reopen the video.
 Use Stremio’s ExoPlayer when the title supports it. The module cannot
 recreate another app’s video decoder.
 
-To disable just this behavior, run the following from a connected computer.
-Remove the marker to turn it back on. Allow a monitor interval for restart
-before switching from a player to Home again.
+To disable the listener's seek and silent PCM actions, run the following
+from a connected computer. The two-output policy stays in effect. Remove
+the marker to turn the listener back on and allow a monitor interval for
+restart before switching from a player to Home again.
 
 ```sh
 adb shell "su -c 'touch /data/adb/onn_lossless/disable_home_recovery'"

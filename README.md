@@ -1,16 +1,17 @@
 # onn 4K Pro — Full Lossless Audio Passthrough
 
-### [Download onn-lossless-passthrough-v2.4.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4/onn-lossless-passthrough-v2.4.zip)
+### [Download onn-lossless-passthrough-v2.4.1.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.1/onn-lossless-passthrough-v2.4.1.zip)
 
-[Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4) · [Setup and troubleshooting](docs/playback-and-recovery.md)
+[Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4.1) · [Setup and troubleshooting](docs/playback-and-recovery.md)
 
-**Switch apps without losing sound.** Press **Home** during passthrough
-playback, open a stereo app such as SmartTube, then go back to your player
-and press **Play**. The module also checks direct app switches. It looks
-for a paused HDMI stream from the app you just left. Any player can qualify.
+**Switch between two passthrough players without losing Atmos.** Press
+**Home** during playback, start a title in the other app, then return to
+the first player and press **Play**. On the US onn 4K Pro we verified
+[Plex Dolby Digital Plus → Stremio TrueHD → Plex Dolby Digital Plus](docs/stremio-resume.md#switching-from-plex-to-stremio).
+The module also handles stereo apps such as SmartTube and checks direct
+app switches. Recovery uses the paused track and player controls in any app.
 
-On the US onn 4K Pro we tested Plex with Dolby Digital Plus and Stremio’s
-ExoPlayer with TrueHD/Atmos. **Stremio’s VLC player can still leave HDMI
+Use Stremio’s ExoPlayer when available. **Stremio’s VLC player can still leave HDMI
 locked or return with a black screen.** If that happens, back out and reopen
 the title. See [how recovery works](docs/playback-and-recovery.md#audio-after-pressing-home).
 
@@ -89,7 +90,7 @@ If you have the older **TrueHD/Atmos Passthrough** module installed, disable it
 and reboot first. Existing **Lossless Audio Passthrough** installs update in place.
 
 1. Make sure your onn 4K Pro is rooted with Magisk. See the [upstream root guide](https://github.com/kushmint/onn-4k-pro-2026-unlock-root).
-2. Flash [onn-lossless-passthrough-v2.4.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4/onn-lossless-passthrough-v2.4.zip) in Magisk and reboot.
+2. Flash [onn-lossless-passthrough-v2.4.1.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.1/onn-lossless-passthrough-v2.4.1.zip) in Magisk and reboot.
 3. Allow about a minute for the audio services to restart. Audio cuts out briefly.
 4. Fresh installs select **Passthrough**. Upgrades keep your output mode.
    Use **Action** in Magisk to check or change it.
@@ -227,6 +228,15 @@ The module also enables hidden audio options that onn left in the firmware:
   can reapply it.
 
 ## Changelog
+
+### v2.4.1
+- Fix a paused player reclaiming HDMI and causing the other player to
+  lose passthrough or fall back to PCM. Magisk version code 20.
+- Allow two players to keep their passthrough outputs open, with one
+  active at a time on each supported output profile.
+- When two players are paused, check the app you just left. Wait for a
+  slow pause and skip recovery if the other player has started its bitstream.
+- Allow a quick second handoff when playback has advanced on the same track.
 
 ### v2.4
 - Release HDMI for stereo audio when switching away from a paused player.

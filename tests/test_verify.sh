@@ -106,6 +106,11 @@ sed '/name="dts raw"/d' "$SIM/complete" > "$SIM/old-policy"
 (POLICY=$SIM/old-policy; command_name=preflight; verify_device) > "$SIM/report" || exit 22
 if (POLICY=$SIM/old-policy; command_name=postflash; verify_device) > "$SIM/report"; then exit 23; fi
 grep -q 'FAIL  Complete HDMI policy' "$SIM/report" || exit 24
+# The v2.4 policy has full DTS profiles but only one open offload slot.
+sed 's/ maxOpenCount="2" maxActiveCount="1"//g' "$SIM/complete" > "$SIM/single-slot"
+(POLICY=$SIM/single-slot; command_name=preflight; verify_device) > "$SIM/report" || exit 25
+if (POLICY=$SIM/single-slot; command_name=postflash; verify_device) > "$SIM/report"; then exit 26; fi
+grep -q 'FAIL  Complete HDMI policy' "$SIM/report" || exit 27
 if (GEN_HAL=$SIM/aml; verify_device) > "$SIM/report"; then exit 20; fi
 grep -q 'FAIL  Boot mount layout' "$SIM/report" || exit 21
 touch "$SIM/hidden"

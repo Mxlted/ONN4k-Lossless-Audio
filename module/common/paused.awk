@@ -1,5 +1,5 @@
-# Android 14 AudioFlinger. Emit client PID, session and port only for one
-# inactive, fully PAUSED bitstream still keeping its HDMI output awake.
+# Android 14 AudioFlinger. By default require one inactive, fully PAUSED
+# bitstream. The listener can narrow multiple matches to the previous app.
 # The "Type" column is blank for a normal track. Reject unfamiliar layouts.
 (/may be deadlocked/ || /DUMP TIMEOUT/ || /DUMP OF SERVICE TIMEOUT/) { bad = 1 }
 # The transmitter selects one of two paths. The unused I2S control can
@@ -18,7 +18,7 @@
     format = ""
     direct = output && /\((DIRECT|OFFLOAD)\):/
     mixer = output && /\(MIXER\):/
-    awake = encoded = hdmi = idle = rows = pcm = 0
+    awake = encoded = hdmi = idle = rows = pcm = active = 0
     next
 }
 !output { next }
@@ -38,12 +38,24 @@
     # A second app may already be writing HDMI PCM. The session helper
     # independently rejects any started player owned by the source app.
     if (!(allow_pcm && mixer && pcm && hdmi)) busy = 1
+    if (direct && encoded && hdmi) {
+        playing++
+        active = ($1 == 1 && $5 == 1)
+    }
 }
 !direct { next }
 /^[ \t]*1 Tracks of which 0 are active/ { idle = 1 }
-/Type +Id +Active +Client +Session +Port Id +S +Flags +Format/ { rows = 1; next }
+/Type +Id +Active +Client +Session +Port Id +S +Flags +Format/ {
+    rows = 1
+    has_server = /ST +Usg +CT +G db +L dB +R dB +VS dB +Server +FrmCnt/
+    next
+}
 rows {
     rows = 0
+    # A second, older paused track can coexist with a late pause by the
+    # departing app. An active destination should cancel the wait instead.
+    if (active && $2 == "yes" && $3 ~ /^[1-9][0-9]*$/ && $6 == "A") playing_pid = $3
+    if (encoded && hdmi && awake && $6 == "p") busy = 1
     # After a seek the replacement can be idle in standby while the
     # transmitter is still stuck. Never accept this for an initial request.
     if (encoded && hdmi && idle &&
@@ -52,6 +64,11 @@ rows {
         ((awake && $6 == "P") || (report == 4 && $6 == "I"))) {
         count++
         id = $3 " " $4 " " $5
+        # A player can resume on the very same port, then pause again in
+        # less than 30 seconds. Only rearm if its playback head advanced.
+        if (candidates && report == 2 && has_server && length($18) == 8 && $18 ~ /^[0-9A-Fa-f]+$/)
+            id = id " " $18
+        matches[count] = id
     }
 }
 END {
@@ -68,17 +85,21 @@ END {
     } else if (report == 4) {
         if (bad || !threads || wire == "") exit
         if (is_pcm) print "PCM"
-        else if (count == 1 && !busy &&
+        else if ((count == 1 || candidates) && !busy &&
                  wire ~ /^(Dolby TrueHD|Dolby Digital|Dolby Digital Plus|DTS|DTS-HD|DTS-HD MA|DTS RAW Mode)$/)
-            print id
+            for (i = 1; i <= count; i++) print matches[i]
     } else if (report == 3) {
         if (bad || !threads || wire == "") print "PCM requested, release unconfirmed"
+        else if (playing) print "Another HDMI bitstream is active"
         else if (is_pcm) print "Silent track, HDMI reports PCM"
         else print "Silent track, HDMI still reports a bitstream"
     } else if (report == 2 && !bad && is_pcm) print "HDMI already reports PCM"
-    else if (count == 1 && !busy && !bad) print id
+    else if (count && (count == 1 || candidates) && !busy && !bad) {
+        for (i = 1; i <= count; i++) print matches[i]
+    }
     else if (report == 2) {
         if (bad || !threads) print "AudioFlinger unavailable"
+        else if (candidates && playing == 1 && playing_pid) print "playing " playing_pid
         else if (busy) print "Skipped (active output)"
         else if (count > 1) print "Skipped (multiple paused HDMI tracks)"
         else print "No paused HDMI track"

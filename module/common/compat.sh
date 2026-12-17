@@ -290,7 +290,7 @@ refresh_allowed() {
 # when an actual Passthrough write is still outstanding. A timestamped
 # 3:auto marker protects a delayed request without claiming Auto forever.
 recover_bypass() (
-	local mode fresh=0 restored=0 phase now since
+	local mode fresh=0 rc=0 phase now since
 	mkdir "$STATE/refresh.lock" 2>/dev/null || exit 2
 	trap 'rmdir "$STATE/refresh.lock" 2>/dev/null || :' EXIT
 	trap 'exit 1' HUP INT TERM
@@ -307,11 +307,9 @@ recover_bypass() (
 		fi
 		log "HAL in AUTO with Passthrough selected, refreshing output mode"
 		fresh=1
-		if request_mode 1; then
-			:
-		elif [ "$?" = 1 ]; then
-			# A definite refusal owns no future Automatic selection, even
-			# if the very next read loses Binder. Timeouts stay pending.
+		request_mode 1 || rc=$?
+		if [ "$rc" = 1 ]; then
+			# Only an explicit refusal cancels the refresh. A timed-out write may still land.
 			rm -f "$STATE/refresh.pending"
 			exit 1
 		fi
@@ -341,7 +339,8 @@ recover_bypass() (
 	1)
 		[ "${2:-}" != observe ] || exit 2
 		write_marker "$STATE/refresh.pending" 3 || exit 1
-		restored=1 ;;
+		refresh_allowed "$@" || exit 2
+		digital_mode_set 3 || log "Passthrough restore not acknowledged" ;;
 	3)
 		if [ "$phase" != 3 ]; then
 			if [ "$phase" = 3:auto ]; then
@@ -356,10 +355,6 @@ recover_bypass() (
 		fi ;;
 	0|2|4) rm -f "$STATE/refresh.pending"; exit 1 ;;
 	esac
-	if [ "$restored" = 1 ]; then
-		refresh_allowed "$@" || exit 2
-		digital_mode_set 3 || log "Passthrough restore not acknowledged"
-	fi
 	# Confirm after settling. Preserve the journal on a lost Binder reply,
 	# including after an apparently successful immediate readback.
 	sleep 1
@@ -367,7 +362,7 @@ recover_bypass() (
 	3)
 		rm -f "$STATE/refresh.pending" || exit 1 ;;
 	0|2|4) rm -f "$STATE/refresh.pending"; exit 1 ;;
-	*) [ "$restored" = 0 ] || exit 3; exit 1 ;;
+	*) [ "$mode" != 1 ] || exit 3; exit 1 ;;
 	esac
 	[ "$(hal_mode)" = BYPASS ]
 )

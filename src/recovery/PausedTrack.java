@@ -4,12 +4,8 @@ import java.io.InputStreamReader;
 import java.util.List;
 
 /**
- * Short-lived app_process entry point. Android 14 exposes privileged playback
- * configurations (including paused tracks) to callers with MODIFY_AUDIO_ROUTING.
- * A seekable paused session can let go of its direct output on a seek.
- * Players that remove their session on Home need a separate, silent PCM
- * track to let the HDMI driver switch back to ordinary audio.
- * All non-SDK methods are optional. If unavailable, leave playback alone.
+ * Release a paused player's HDMI output by seeking or playing silent PCM.
+ * This app_process helper needs MODIFY_AUDIO_ROUTING to see paused tracks on Android 14.
  */
 public final class PausedTrack {
     private static final int AUDIO_TRACK = 1;
@@ -44,22 +40,20 @@ public final class PausedTrack {
         Object match = null;
         for (Object player : players) {
             int state = number(player, "getPlayerState");
-            if (state == STARTED && number(player, "getClientPid") == pid) return null;
-            if (number(player, "getClientPid") != pid || number(player, "getSessionId") != session)
-                continue;
+            if (number(player, "getClientPid") != pid) continue;
+            if (state == STARTED) return null;
+            if (number(player, "getSessionId") != session) continue;
             if (match != null || (state != PAUSED && !(allowIdle && state == IDLE))
                     || number(player, "getPlayerType") != AUDIO_TRACK)
                 return null;
             match = player;
         }
-        if (match != null) {
-            if (number(match, "getClientUid") != uid) return null;
-            for (Object player : players) {
-                if (player == match) continue;
-                int state = number(player, "getPlayerState");
-                if ((state == STARTED || state == PAUSED) && number(player, "getClientUid") == uid)
-                    return null;
-            }
+        if (match == null || number(match, "getClientUid") != uid) return null;
+        for (Object player : players) {
+            if (player == match) continue;
+            int state = number(player, "getPlayerState");
+            if ((state == STARTED || state == PAUSED) && number(player, "getClientUid") == uid)
+                return null;
         }
         return match;
     }
@@ -93,8 +87,7 @@ public final class PausedTrack {
         return duration > position && duration - position >= END_MARGIN_MS;
     }
 
-    // A positive result identifies this particular pause by elapsed realtime.
-    // Zero selects PCM. A negative result cancels without touching audio.
+    // A successful seek returns the pause timestamp for a possible PCM retry.
     static long requestHandoff(Object audio, Object activity, List<?> controllers, String source,
                                int uid, int pid, int session, long now, long retryPause)
             throws ReflectiveOperationException {
@@ -121,39 +114,35 @@ public final class PausedTrack {
         if (playback != SESSION_PAUSED) return SKIPPED;
         long updated = (Long) call(state, "getLastPositionUpdateTime");
         long position = (Long) call(state, "getPosition");
-        if (retryPause != 0) {
-            if (retryPause != updated || updated <= 0 || now < updated || now - updated > 30_000)
-                return SKIPPED;
-        } else if (seekable(target, state, now, updated, position)) {
-            // A 500 ms seek can reuse the stuck direct output. Seek farther
-            // back, staying clear of zero, then restore the original position.
-            Object controls = call(target, "getTransportControls");
-            if (controls == null) return USE_PCM;
-            long earlier = Math.max(500L, position - SEEK_MS);
-            java.lang.reflect.Method seek = controls.getClass().getMethod("seekTo", long.class);
-            if (!awayFromPlayer(activity, source)
-                    || pausedTrack(audio, pid, session, uid, false) == null) return SKIPPED;
-            seek.invoke(controls, earlier);
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            Object latest = call(target, "getPlaybackState");
-            if (latest == null || number(latest, "getState") != SESSION_PAUSED
-                    || !awayFromPlayer(activity, source)) return SKIPPED;
-            long current = (Long) call(latest, "getPosition");
-            if (current != position && current != earlier) return SKIPPED;
-            seek.invoke(controls, position);
-            return updated;
+        if (retryPause > 0)
+            return retryPause == updated && now >= updated && now - updated <= 30_000 ? USE_PCM : SKIPPED;
+        if (!seekable(target, state, now, updated, position)) return USE_PCM;
+
+        // A 500 ms seek can reuse the stuck direct output. Seek farther
+        // back, staying clear of zero, then restore the original position.
+        Object controls = call(target, "getTransportControls");
+        if (controls == null) return USE_PCM;
+        long earlier = Math.max(500L, position - SEEK_MS);
+        java.lang.reflect.Method seek = controls.getClass().getMethod("seekTo", long.class);
+        if (!awayFromPlayer(activity, source)
+                || pausedTrack(audio, pid, session, uid, false) == null) return SKIPPED;
+        seek.invoke(controls, earlier);
+        try {
+            Thread.sleep(100);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        return USE_PCM;
+        Object latest = call(target, "getPlaybackState");
+        if (latest == null || number(latest, "getState") != SESSION_PAUSED
+                || !awayFromPlayer(activity, source)) return SKIPPED;
+        long current = (Long) call(latest, "getPosition");
+        if (current != position && current != earlier) return SKIPPED;
+        seek.invoke(controls, position);
+        return updated;
     }
 
-    // Android mixes ordinary stereo effects into the stuck stream. A 5.1
-    // AudioTrack uses the separate direct PCM path on the supported boxes.
-    // Its two buffers contain only zeroes (about 171 ms in total). We never
-    // change system settings, request audio focus or stop another player.
+    // Stereo effects can mix into the stuck stream. A 5.1 track uses the
+    // separate direct PCM path. Two silent buffers last about 171 ms.
     static boolean writeSilence(Object track, Object audio, Object activity, String source,
                                 int uid, int pid, int session, boolean retry)
             throws ReflectiveOperationException {

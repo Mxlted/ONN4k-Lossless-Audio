@@ -1,37 +1,24 @@
 /*
- * v20 libHwAudio_dtshd.so replacement - follows the STOCK SoftDCA v2.1.0 ABI (see NOTES.md).
+ * libHwAudio_dtshd.so replacement for the SoftDCA v2.1.0 ABI (see NOTES.md).
  *
  *   int dca_decoder_process(in, in_size, int *consumed, out_buf, int *out_size0, int *fmt,
  *                           out_buf2, int *out_size1)
  *   out_buf  : PCM carrier (silence), out_size0 bytes, fmt[0]=sample rate, fmt[1]=channels
  *   out_buf2 : IEC61937 burst, out_size1 bytes (wrapper patched: raw ch=8, inner fmt DTS_HD)
  *
- * Every DTS stream (core-only, 96/24, DTS-HD MA, DTS:X, 16-bit BE/LE, 14-bit BE/LE, standalone
- * ExSS) is sent as an IEC61937-5 DTS-HD (type IV) burst on the 8ch HBR link, S16LE carrier words:
+ * Both core-only and HD streams use IEC61937-5 type IV bursts on the 8ch HBR link.
+ * Burst layout before conversion to S16LE carrier words:
  *   F8 72 4E 1F | Pc=<subtype> 11 | Pd=(12+len padded so (Pd & 0xf)==8)
  *   01 00 00 00 00 00 00 00 FE FE | len(BE16) | DTS core+ext access unit | zero pad
- *   (header and big-endian payload words 16-bit byte-swapped into S16LE; little-endian payload
- *    words are already S16LE and copied without double-swapping).
  *
  * Timing is derived from the DTS core header (ETSI TS 102 114):
  *   link rate   : 192000 (48k family) or 176400 (44.1k family)          -> fmt[0]
  *   period      : samples * link*4 / fs  (IEC61937-5 repetition period, 512..8192)
  *   subtype     : log2(period / 512)                                     -> Pc high byte
  *   burst bytes : period * 4    carrier bytes : period
- * Pd is padded so (Pd & 0xf) == 8, as ffmpeg's spdif muxer does ("needed with some receivers").
  *
- * Framing and bounds:
- *   - Strictly caps output bursts at BURST_MAX (32768 B) until libamladecs out_buf2 capacity is
- *     verified on-device, eliminating heap-overflow risk.
- *   - Oversized AU core fallback (matching ffmpeg spdif_header_dts4): when core+ExSS exceeds
- *     burst - 20, packs the core alone inside a single burst while consuming the full AU so
- *     out_size1 == burst and out_size0 == period never desync.
- *   - AU framing: validates the core, optional 4-byte alignment and same-endianness ExSS substreams
- *     with strictly increasing nExtSSIndex (Table 7-1), consuming one AU per call when multiple
- *     AUs share a buffer. A recognized partial frame advances the input and defers both outputs.
- *   - Supports 16-bit BE/LE (including odd-length word-aligned or unpadded LE), 14-bit BE/LE,
- *     and standalone ExSS (BE/LE) without double-swapping LE payloads.
- *   - Full null/bounds validation, atomic rate-limited logging, strict-aliasing-clean zeroing.
+ * Emit one access unit per call. A partial frame can consume input without
+ * producing either output. The wrapper does not report buffer capacities.
  */
 #include "dtshd_passthrough.h"
 
@@ -66,7 +53,6 @@
 #define INIT_LOG_FRAMES        3
 #define MAX_LOG_ENTRIES        16
 
-/* Single source of truth for all 6 syncword first bytes (shared by detect_sync & sync_lead_mask). */
 #define SYNC_16BE_0            0x7FU
 #define SYNC_16LE_0            0xFEU
 #define SYNC_14BE_0            0x1FU
@@ -201,22 +187,22 @@ static uint32_t div7_u32(uint32_t x)
 static uint16_t rd16_stream(const uint8_t *p, int is_le)
 {
     if (!is_le)
-        return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
-    return (uint16_t)(((uint16_t)p[1] << 8) | (uint16_t)p[0]);
+        return (uint16_t)((p[0] << 8) | p[1]);
+    return (uint16_t)((p[1] << 8) | p[0]);
 }
 
 /* Read 6 bytes at `p[0..5]` into a 48-bit big-endian bitstream integer (for BE or S16LE). */
 static uint64_t rd48_stream(const uint8_t *p, int is_le)
 {
-    return ((uint64_t)rd16_stream(p + 0, is_le) << 32) |
+    return ((uint64_t)rd16_stream(p, is_le) << 32) |
            ((uint64_t)rd16_stream(p + 2, is_le) << 16) |
-           (uint64_t)rd16_stream(p + 4, is_le);
+           rd16_stream(p + 4, is_le);
 }
 
 /* Verify sign-extension of a 14-bit DTS word (bits 15..14 must match bit 13). */
 static int valid_14b_word(uint16_t w)
 {
-    uint16_t top = (uint16_t)(w >> 13);
+    unsigned top = w >> 13;
     return top == 0U || top == 7U;
 }
 
@@ -286,12 +272,12 @@ static int parse_core_header(const uint8_t *p, int avail, int fmt,
         if (!valid_14b_word(r2) || !valid_14b_word(r3) ||
             !valid_14b_word(r4) || !valid_14b_word(r5))
             return 0;
-        uint16_t w2 = r2 & 0x3FFFU;
+        uint16_t w2 = r2 & 0x3FFU;
         uint16_t w3 = r3 & 0x3FFFU;
         uint16_t w4 = r4 & 0x3FFFU;
         uint16_t w5 = r5 & 0x3FFFU;
         /* w2[9:0]=bits 32..41, w3=bits 42..55, w4=bits 56..69, w5[13:4]=bits 70..79 */
-        h = ((uint64_t)(w2 & 0x3FFU) << 38) |
+        h = ((uint64_t)w2 << 38) |
             ((uint64_t)w3 << 24) |
             ((uint64_t)w4 << 10) |
             ((uint64_t)w5 >> 4);
@@ -380,16 +366,15 @@ static int short_sync(const uint8_t *p, int n)
     return 0;
 }
 
-/* An odd LE component can be word-aligned ([0, last]) or unpadded.
- * Never take the first byte of a following syncword to complete a word. */
+/* An odd LE component can be word-aligned ([0, last]) or unpadded. */
 static int le_word_size(const uint8_t *p, int raw_len, int avail, int is_le)
 {
     if (!is_le || !(raw_len & 1) || raw_len == avail)
         return raw_len;
     int rem = avail - raw_len;
     const uint8_t *next = p + raw_len;
-    /* Exactly one canonical terminal word takes precedence over a
-     * one-byte sync guess, even if its last sample byte is a sync lead. */
+    /* A final [0, byte] is ambiguous when byte could start a syncword.
+     * Prefer the padded word when no further bytes are available. */
     if (rem == 1 && p[raw_len - 1] == 0)
         return raw_len + 1;
     if ((rem < DTS_14B_SYNC_LEN && short_sync(next, rem)) ||
@@ -561,26 +546,22 @@ static NOINLINE void scan_au(const uint8_t *in, int in_size, struct au_info *au,
     *au = trunc_cand;
 }
 
-/* Locate and frame one DTS/DTS-HD access unit in `in[0..in_size)`.
- * Hot path: O(1) for a complete AU at offset 0. Never sets consume == 0 (conservative until
- * libamladecs.so partial-consumption loop behavior is verified on-device). */
+/* Prefer a complete frame at offset zero. Keep a truncated candidate
+ * only if the rest of the buffer has no complete frame. */
 static void parse_au(const uint8_t *in, int in_size, struct au_info *au)
 {
-    int have_trunc = 0;
     if (in_size < DTS_14B_SYNC_LEN && short_sync(in, in_size)) {
         *au = make_raw_au(0, in_size, in_size, DEF_LINK, DEF_PERIOD, 0);
         au->missing = DTS_14B_SYNC_LEN - in_size;
         return;
     }
-    if (in_size >= DTS_SYNC_LEN) {
-        int fmt = detect_sync(in, in_size);
-        if (fmt != DTS_FMT_NONE) {
-            enum frame_status res = try_frame_at(in, in_size, 0, fmt, au);
-            if (res == FRAME_COMPLETE)
-                return;
-            if (res == FRAME_TRUNCATED)
-                have_trunc = 1;
-        }
+    int fmt = in_size >= DTS_SYNC_LEN ? detect_sync(in, in_size) : DTS_FMT_NONE;
+    int have_trunc = 0;
+    if (fmt != DTS_FMT_NONE) {
+        enum frame_status res = try_frame_at(in, in_size, 0, fmt, au);
+        if (res == FRAME_COMPLETE)
+            return;
+        have_trunc = res == FRAME_TRUNCATED;
     }
     scan_au(in, in_size, au, have_trunc);
 }
@@ -807,8 +788,7 @@ static NOINLINE int frame_input(struct fragment *f, const uint8_t **input, int n
     return 1;
 }
 
-/* Strict-aliasing-clean zeroing without calling libc memset/__aeabi_memclr.
- * Marked noinline to avoid duplicating NEON zeroing loops inside dca_decoder_process. */
+/* Keep one zeroing loop without a libc or __aeabi_memclr dependency. */
 static NOINLINE void zero_buf(uint8_t *dst, int n)
 {
     for (int i = 0; i < n; i++)
@@ -921,7 +901,6 @@ int dca_decoder_process(const uint8_t *in, int in_size, int *consumed,
     release_fragment(fragment);
     int dst_pos = IEC_DTSHD_HDR_SIZE + written;
 
-    /* Zero only the remaining tail of the burst (never byte-swap trailing zeros). */
     if (dst_pos < burst)
         zero_buf(s + dst_pos, burst - dst_pos);
 

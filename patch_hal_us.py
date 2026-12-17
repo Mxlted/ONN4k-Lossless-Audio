@@ -66,11 +66,12 @@ def patch(src, dst):
     ph.require(data[o2:o2+2] == bytes.fromhex("50b1"), "patch 2 mismatch")
     data[o2:o2+2] = bytes.fromhex("00bf")
 
-    ph.require(hashlib.sha256(data).hexdigest() == US_PATCHED_SHA256, "unexpected patched US HAL")
+    digest = hashlib.sha256(data).hexdigest()
+    ph.require(digest == US_PATCHED_SHA256, "unexpected patched US HAL")
     with open(dst, "wb") as out:
         out.write(data)
     os.chmod(dst, 0o644)
-    print("patched ->", dst, hashlib.sha256(data).hexdigest())
+    print("patched ->", dst, digest)
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

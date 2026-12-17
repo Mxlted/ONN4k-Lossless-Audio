@@ -19,15 +19,10 @@ foreground_package() {
 		END {if (n == 1 && !bad) print app}'
 }
 
-home_foreground() {
+away_from_player() {
 	local current
 	current=$(foreground_package)
-	[ -n "$current" ] || return 1
-	if [ -n "${2:-}" ]; then
-		[ "$current" != "$2" ]
-	else
-		[ "$current" = "$1" ] # Launcher diagnostic in Action.
-	fi
+	[ -n "$current" ] && [ "$current" != "$1" ]
 }
 
 paused_output() {
@@ -83,7 +78,7 @@ recover_paused_track() {
 }
 
 check_seek_result() {
-	local pid=$1 session=$2 pause=$3 home=$4 previous=$5 after first="" reply
+	local pid=$1 session=$2 pause=$3 previous=$4 after first="" reply
 	result="Seek requested, release unconfirmed"
 	case "$pause" in ''|*[!0-9]*) return 0 ;; esac
 	# A replacement port is normal. Only try PCM for the same client and
@@ -100,7 +95,7 @@ check_seek_result() {
 		first=$after
 	done
 	[ "$first" = "$after" ] && [ "$(digital_mode_get)" = 3 ] && module_running &&
-		[ ! -e "$STATE/disable_home_recovery" ] && home_foreground "$home" "$previous" &&
+		[ ! -e "$STATE/disable_home_recovery" ] && away_from_player "$previous" &&
 		[ "$(client_package "$pid")" = "$previous" ] || return 0
 	if reply=$(printf '%s %s %s %s\n' "$pid" "$session" "$previous" "$pause" | recover_paused_track) &&
 		[ "$reply" = pcm ]; then
@@ -141,7 +136,7 @@ record_home_attempt() {
 }
 
 check_home_candidate() {
-	local previous=$1 home=$2 first="" sample pid session key checks=0 quiet=0 delay limit=7
+	local previous=$1 first="" sample pid session key checks=0 quiet=0 delay limit=7
 	while [ "$checks" -lt "$limit" ]; do
 		[ ! -e "$STATE/disable_home_recovery" ] || return 0
 		checks=$((checks+1))
@@ -159,7 +154,7 @@ check_home_candidate() {
 			home_result "Skipped (Passthrough not selected)"
 			return 0
 		fi
-		home_foreground "$home" "$previous" || { home_result "Skipped (foreground changed or PiP)"; return 0; }
+		away_from_player "$previous" || { home_result "Skipped (foreground changed or PiP)"; return 0; }
 		sample=$(paused_for_client 2 "$previous")
 		case "$sample" in
 		"Skipped (active output)"|"No paused HDMI track"|"AudioFlinger unavailable")
@@ -172,7 +167,6 @@ check_home_candidate() {
 		[0-9]*' '*[0-9A-Fa-f]) ;;
 		*) home_result "${sample:-AudioFlinger unavailable}"; return 0 ;;
 		esac
-		pid=${sample%% *}
 		if [ -z "$first" ]; then
 			first=$sample
 			# Digest the PID, session, port and optional playback head.
@@ -193,6 +187,7 @@ check_home_candidate() {
 		home_result "Skipped (track or foreground changed)"
 		return 0
 	fi
+	pid=${first%% *}
 	session=${first#* }
 	session=${session%% *}
 	# The final AudioFlinger and foreground dumps can take several seconds.
@@ -203,7 +198,7 @@ check_home_candidate() {
 	fi
 	module_running && [ ! -e "$STATE/disable_home_recovery" ] || return 0
 	# The Binder call can block while the user returns to the paused app.
-	if ! home_foreground "$home" "$previous" || [ "$(client_package "$pid")" != "$previous" ]; then
+	if ! away_from_player "$previous" || [ "$(client_package "$pid")" != "$previous" ]; then
 		home_result "Skipped (client or foreground changed)"
 		return 0
 	fi
@@ -211,51 +206,40 @@ check_home_candidate() {
 	printf '%s %s %s\n' "$pid" "$session" "$previous"
 }
 
-finish_home() {
-	local home=$1 rc=$2 reply=$3 previous=$4 result pid session pause
-	if [ "$rc" = 0 ]; then
-		case "$reply" in
-		"seek "*)
-			read -r pid session pause <<EOF
-${reply#seek }
-EOF
-			check_seek_result "$pid" "$session" "$pause" "$home" "$previous" ;;
-		pcm)
-			sleep 1
-			result=$(paused_output 3)
-			result=${result:-PCM requested, release unconfirmed} ;;
-		*) result="Unexpected player helper response" ;;
-		esac
-	else
-		case "$rc" in
-		1) result="No eligible paused player or session" ;;
-		2) result="Android player API unavailable" ;;
-		3) return 0 ;; # No candidate. The shell already recorded the reason.
-		*) result="Player helper failed or timed out" ;;
-		esac
-	fi
-	home_result "$result"
-	log "Home: $result"
-}
-
 check_home() {
-	local reply rc=0
-	case "$1" in ''|*[!A-Za-z0-9_.]*|"$2") return 0 ;; esac
+	local previous=$1 reply rc=0 result pid session pause
+	case "$previous" in ''|*[!A-Za-z0-9_.]*|"$2") return 0 ;; esac
 	[ ! -e "$STATE/disable_home_recovery" ] && module_enabled || return 0
 	# Avoid starting a VM or waiting for a pause on ordinary app switches.
-	# The two full samples below must still agree before any audio action.
 	if [ "$(paused_output 5)" != candidate ]; then
 		home_result "No paused HDMI track"
 		return 0
 	fi
-	reply=$(check_home_candidate "$@" | recover_paused_track) || rc=$?
-	finish_home "$2" "$rc" "$reply" "$1"
+	reply=$(check_home_candidate "$previous" | recover_paused_track) || rc=$?
+	case "$rc:$reply" in
+	0:"seek "*)
+		read -r pid session pause <<EOF
+${reply#seek }
+EOF
+		check_seek_result "$pid" "$session" "$pause" "$previous" ;;
+	0:pcm)
+		sleep 1
+		result=$(paused_output 3)
+		result=${result:-PCM requested, release unconfirmed} ;;
+	0:*) result="Unexpected player helper response" ;;
+	1:*) result="No eligible paused player or session" ;;
+	2:*) result="Android player API unavailable" ;;
+	3:*) return 0 ;; # No candidate. The shell already recorded the reason.
+	*) result="Player helper failed or timed out" ;;
+	esac
+	home_result "$result"
+	log "Home: $result"
 }
 
 # wm_set_resumed_activity is [user,component,reason]. Listen to just this
 # event; never poll app lists, save activity history or replay a log backlog.
 read_activities() {
-	local home previous="" current event
+	local home previous current event
 	# Android's cmd package forwards stdin over Binder. With the Magisk
 	# event FIFO on fd 0 the transaction fails, even as root. Only read
 	# events from that pipe, never hand it to Android commands.
@@ -273,9 +257,7 @@ read_activities() {
 		case "$current" in ''|*[!A-Za-z0-9_.]*) previous=""; continue ;; esac
 		[ "$current" != "$previous" ] || continue
 
-		if [ -n "$previous" ] && [ "$previous" != "$home" ]; then
-			check_home "$previous" "$home" </dev/null
-		fi
+		check_home "$previous" "$home" </dev/null
 		previous=$current
 	done
 }

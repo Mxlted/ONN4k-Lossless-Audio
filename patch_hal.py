@@ -121,7 +121,8 @@ def patch(input_path, output_path):
 
     str_off = va_to_file(0x47413)
     expected_str = b"[%s:%d] atmos = %d, keys: [%s]"
-    require(bytes(data[str_off:str_off+len(expected_str)]) == expected_str, "String mismatch at VA 0x47413 — wrong binary?")
+    require(data[str_off:str_off+len(expected_str)] == expected_str,
+            "String mismatch at VA 0x47413 — wrong binary?")
 
     new_str = b"dtshd;\x00"
     data[str_off:str_off+len(expected_str)+1] = new_str + b'\x00' * (len(expected_str) + 1 - len(new_str))
@@ -129,7 +130,8 @@ def patch(input_path, output_path):
     # ── Patch 1b: hdmi_encodings code (34 bytes at VA 0x9ab9a) ──
 
     code_off = va_to_file(0x9ab9a)
-    require(bytes(data[code_off:code_off+4]) == bytes.fromhex('95f8c400'), "Code mismatch at VA 0x9ab9a — wrong binary?")
+    require(data[code_off:code_off+4] == bytes.fromhex('95f8c400'),
+            "Code mismatch at VA 0x9ab9a — wrong binary?")
 
     p = bytearray()
     p += encode_thumb2_ldrb_w(rt=0, rn=5, imm12=0x74)   # ldrb.w r0, [r5, #0x74]
@@ -150,18 +152,18 @@ def patch(input_path, output_path):
     # ── Patch 2: NOP the CBZ that gates AUDIO_FORMAT_DTS_HD in sup_formats ──
 
     nop_off = va_to_file(0xa6f22)
-    require(bytes(data[nop_off:nop_off+2]) == bytes.fromhex('50b1'), "CBZ mismatch at VA 0xa6f22 — wrong binary?")
+    require(data[nop_off:nop_off+2] == bytes.fromhex('50b1'), "CBZ mismatch at VA 0xa6f22 — wrong binary?")
     data[nop_off:nop_off+2] = bytes.fromhex('00bf')  # NOP
 
-    require(hashlib.sha256(data).hexdigest() == PATCHED_SHA256, "unexpected patched Canadian HAL")
+    digest = hashlib.sha256(data).hexdigest()
+    require(digest == PATCHED_SHA256, "unexpected patched Canadian HAL")
     with open(output_path, 'wb') as f:
         f.write(data)
     os.chmod(output_path, 0o644)
 
-    h = hashlib.sha256(data).hexdigest()
     print(f"Patched {output_path}")
-    print(f"  sha256: {h}")
-    return h
+    print(f"  sha256: {digest}")
+    return digest
 
 
 if __name__ == '__main__':

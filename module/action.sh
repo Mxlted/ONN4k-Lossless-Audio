@@ -58,7 +58,7 @@ echo "Last Home check:   $(cat "$STATE/home.result" 2>/dev/null || echo none)"
 launcher=$(home_package)
 echo "Launcher resolved: $(yes_no test -n "$launcher")"
 if [ -n "$launcher" ]; then
-	echo "Home without PiP:  $(yes_no home_foreground "$launcher")"
+	echo "Home without PiP:  $(yes_no test "$(foreground_package)" = "$launcher")"
 fi
 paused_output 1
 echo

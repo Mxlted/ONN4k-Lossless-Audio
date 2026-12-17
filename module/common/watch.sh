@@ -43,7 +43,7 @@ record_restore() {
 }
 
 hal_tick() {
-	local pid mode actual expected now result=0 request=resume
+	local pid mode actual="" expected now result=0 request=resume
 	if [ -e "$STATE/disable_hal_recovery" ] || [ "$(getprop init.svc.vendor.audio-hal)" != running ]; then
 		HAL_CHECKED="" HAL_PENDING="" HAL_TRIES=0
 		return 0
@@ -83,13 +83,8 @@ hal_tick() {
 		return 0
 	fi
 	HAL_RESUME_WAIT=0 HAL_RESUME_TRIES=0
-	if [ "$mode" != 3 ]; then
-		set_output_status "$mode" ""
-		HAL_CHECKED=$pid HAL_TRIES=0
-		return 0
-	fi
-	actual=$(hal_mode)
-	if [ "$actual" = BYPASS ]; then
+	if [ "$mode" = 3 ]; then actual=$(hal_mode); fi
+	if [ "$mode" != 3 ] || [ "$actual" = BYPASS ]; then
 		set_output_status "$mode" "$actual"
 		HAL_CHECKED=$pid HAL_TRIES=0
 		return 0

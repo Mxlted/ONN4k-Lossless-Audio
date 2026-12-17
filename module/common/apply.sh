@@ -182,11 +182,8 @@ resume_before_switch() {
 			restarted=1
 		fi
 	done
-	if [ "$restarted" = 1 ]; then
-		wait_audio && rollback_selection
-	else
-		return 0
-	fi
+	[ "$restarted" = 1 ] || return 0
+	wait_audio && rollback_selection
 }
 
 # Status 2 signals a visible replacement HAL. A single replacement can
@@ -275,10 +272,8 @@ rollback_selection() {
 	fi
 	[ "$current" != "$OLD_MODE" ] || return 0
 	# PCM, Manual or Always selected during rollback belong to the user.
-	case "$current" in 0|2|4) [ "$current" = "$REQUESTED_MODE" ] || [ "$current" = "$OLD_MODE" ] || return 0 ;; esac
-	if ! request_mode "$OLD_MODE"; then
-		log "Rollback mode request unconfirmed"
-	fi
+	case "$current" in 0|2|4) [ "$current" = "$REQUESTED_MODE" ] || return 0 ;; esac
+	request_mode "$OLD_MODE" || log "Rollback mode request unconfirmed"
 	confirm_selection "$OLD_MODE" "$current" "$REQUESTED_MODE" || return 1
 	sleep 1
 	current=$(digital_mode_get) || return 1
@@ -341,10 +336,7 @@ rollback() {
 		fi
 	done
 	[ "$errors" = 0 ] || return 1
-	start_audio || return 1
-	rollback_selection || errors=1
-	if [ "$errors" = 0 ]; then rm -f "$STATE/refresh.pending" || errors=1; fi
-	[ "$errors" = 0 ]
+	start_audio && rollback_selection && rm -f "$STATE/refresh.pending"
 }
 
 fail() {
@@ -438,7 +430,6 @@ apply_main() {
 		log "DTS-HD pair unavailable, keeping stock DTS libraries"
 	fi
 
-	# The post-boot delay alone cannot prove service readiness.
 	local i=0
 	until compat_runtime && audio_ready; do
 		[ "$i" -lt 30 ] || fail "${COMPAT_REASON:-AudioFlinger not ready}"
@@ -545,9 +536,9 @@ apply_main() {
 		hal_view_matches || fail "running HAL does not see the staged files"
 		if [ "$stable" = 0 ]; then
 			observed=$(digital_mode_get) || fail "DroidAudio mode unavailable after restart"
-			same_processes || stable=$?
+			same_processes && break
+			stable=$?
 		fi
-		if [ "$stable" = 0 ]; then break; fi
 		[ "$stable" = 2 ] && [ "$restarts" = 0 ] || fail "audio services unstable after restart"
 		restarts=1
 		log "HAL restarted during startup, rechecking the selected mode"

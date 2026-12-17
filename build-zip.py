@@ -39,9 +39,10 @@ def payload(root=ROOT):
     version = prop['version']
     if not re.fullmatch(r'v[\w.-]+', version):
         raise ValueError('Invalid version in module.prop')
+    compat = entries['common/compat.sh'].decode().splitlines()
     for name, constant in HALS.items():
         digest = hashlib.sha256(entries[name]).hexdigest()
-        if f'{constant}={digest}' not in entries['common/compat.sh'].decode().splitlines():
+        if f'{constant}={digest}' not in compat:
             raise ValueError(f'{name} does not match {constant}')
     rebuilt = root / 'src/dtshd/libHwAudio_dtshd.so'
     if rebuilt.exists() and rebuilt.read_bytes() != entries[DECODER]:

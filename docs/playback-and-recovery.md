@@ -3,8 +3,8 @@
 [Install](#install) · [Home recovery](#audio-after-pressing-home) · [HAL recovery](#hal-recovery) · [ADB verification](#adb-verification) · [Removal](#removing-it)
 
 This release, earlier test builds and [upstream v2.3](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/tag/v2.3)
-share a Magisk module ID. The internal version code for v2.4 is 16, so it
-can replace test builds up to v2.13-test.
+share a Magisk module ID. The revised v2.4 ZIP uses version code 17. Flash it
+over the original v2.4 (code 16) or an earlier test build to update in place.
 
 ## Install
 
@@ -53,59 +53,65 @@ The first boot after re-enabling may still trip the interrupted-boot guard.
 
 ## Audio after pressing Home
 
-**Press Home, open the other app, then return to Stremio and press Play.**
-On the US onn 4K Pro, Stremio 1.14.1 can keep HDMI in TrueHD even while
-SmartTube is playing PCM. When Stremio has just paused a seekable video,
-the module asks it to seek back up to two seconds, waits 100 ms, then requests
-the original position. This lets the player release HDMI while keeping the
-video open. It can briefly rebuffer. The module never sends Play.
+**Press Home, open the other app, then return to your player and press Play.**
+The listener also checks direct app switches. Some paused players keep a
+Dolby or DTS stream open on HDMI. A stereo app can be playing normally in
+Android while the receiver is still locked to the previous format.
 
-The seek requires a known duration, a pause timestamp at most 15 seconds
-old and at least one second on either side of the position. If you return
-during the seek you may land up to two seconds earlier. A player can
-also round seeks to a nearby keyframe.
+### How the module chooses a recovery method
 
-**Stop fallback** — For ineligible videos the existing targeted Stop still
-applies. After a seek, Stop requires two further matching checks showing
-HDMI still carrying a bitstream, an inactive output for the same client and
-audio session, and an unchanged pause timestamp. If the output can't be
-verified, the module leaves the session alone. A Stop can mean backing out
-and reopening the title. See the [device findings and sources](stremio-resume.md).
+The listener uses the app you just left, its audio track and its available
+controls. There is no list of supported apps.
 
-Home recovery is enabled by default. The listener watches the owner profile
-for a transition to the default launcher. The Android launcher
-lookup runs with standard input redirected away from the event pipe. On the
-tested firmware, passing that pipe to Android caused repeated
-`No default launcher` failures.
+- **A recently paused, seekable local session** can release its output when
+  asked to seek. The helper seeks back up to two seconds, waits 100 ms and
+  requests the original position. Stremio 1.14.1 supported this during the
+  TrueHD/Atmos test. The player may briefly rebuffer or round to a keyframe.
+  If you return during the seek, playback may resume up to two seconds earlier.
+- **A player without an active media session** can still hold HDMI. Plex
+  2026.24.0 did this with Dolby Digital Plus. The helper opens its own 5.1
+  PCM track, writes about 171 ms of silence at 48 kHz and releases it.
+  This uses the box’s direct PCM output, which can let ordinary stereo audio
+  through. The helper also uses this method when a paused session cannot
+  seek safely. It never stops the original player or changes your sound mode.
 
-The module needs two consecutive observations of the same paused, non-standby
-HDMI bitstream from the app just left. Passthrough must still be selected.
-Recovery skips picture-in-picture and ambiguous matches.
+A seek requires a known duration, a position at least one second from either
+end and a pause timestamp at most 15 seconds old. If two further checks still
+show an encoded HDMI signal, the same inactive client and session, and the
+original pause timestamp is still valid, the helper can try silent PCM once.
+The transmitter can use either SPDIF or I2S internally. The module checks
+which one is feeding HDMI before reading its format. The unused selector can
+show stereo throughout a Dolby movie.
 
-- For Stremio (`com.stremio.one`), the helper starts in parallel with the
-  checks. The first check starts after 750 ms. A match gets a second check
-  after 250 ms. If pausing takes longer, the interval grows to two seconds,
-  with up to seven checks. Opening another app through Home or
-  starting HDMI mixer PCM there can proceed during the checks. The helper
-  verifies Stremio is out of view, its local session and AudioTrack are
-  both paused and their owner IDs match. Only that session receives
-  [playback commands](https://developer.android.com/reference/android/media/session/MediaController.TransportControls#seekTo(long)).
-  Returning to Stremio or resuming playback during the checks cancels recovery.
-- For other players, the module checks every two seconds, up to four times.
-  Home must stay in front and all outputs must be idle.
-  The helper asks Android to stop just the matching paused AudioTrack.
-  Players without an Android player proxy may require Back as before.
+### When recovery runs
 
-The module sends no global media keys, kills no apps and does not restart
-audio on Home. The result log omits app names and media titles.
-When available, diagnostics show the HDMI transmitter's selected format.
-Android's privileged player APIs, event logs and dump formats vary. After a recovery
-attempt (including an unavailable proxy), the listener waits 30 seconds
-before trying **that track** again. Other players, sessions and ports remain
-eligible. The cooldown file stores uptime and a digest of the PID, session
-and port. Expired entries are ignored and pruned on the next attempt.
-Rebooting clears the file. A supervisor checks both ends of the event stream
-and backs off between repeated failures.
+Home recovery is enabled by default for the Android owner profile. On an
+app change, the listener first looks for an awake HDMI bitstream on a direct
+or offload output. It waits 750 ms before checking for a paused track and
+another 250 ms to confirm a match. For slower players it backs off to two
+seconds between checks, with at most seven checks in all.
+If Android still shows a playing session after the track pauses, the helper
+checks again up to twice at 250 ms intervals before giving up.
+
+The player must have left the screen and Passthrough must still be selected.
+Two observations must agree on the process, audio session and port. Android
+must confirm the track is paused and belongs to the previous app’s UID.
+A second app can already be mixing stereo audio on HDMI. Recovery skips
+active playback by the source, picture-in-picture, conflicting outputs,
+ambiguous owners and remote sessions. A return to the original app cancels
+pending recovery. The helper sends no global media keys and never sends Play.
+
+The log omits app names, media titles and playback positions. A 30-second
+cooldown limits attempts for the same track. It stores uptime and a digest
+of the process, session and port. Rebooting clears the file. Android player
+APIs, firmware and receiver behavior can vary. If switching leaves audio
+silent, exit the original video with Back. See [device tests and limitations](stremio-resume.md).
+
+**Stremio with VLC** can hold an IEC 61937 stream open even after the silent
+track plays. It also failed to recreate its video surface on one Home test.
+If there is sound but the screen is black, back out and reopen the video.
+Use Stremio’s ExoPlayer when the title supports it. The module cannot
+recreate another app’s video decoder.
 
 To disable just this behavior, run the following from a connected computer.
 Remove the marker to turn it back on. Allow a monitor interval for restart
@@ -121,7 +127,7 @@ adb shell "su -c 'touch /data/adb/onn_lossless/disable_home_recovery'"
    Home during playback and wait about ten seconds. Try navigation sounds
    and stereo audio in a second app. Repeat with a quick jump from Home to
    a second app. Return to the same clip and press Play. Check sync and
-   the receiver format. If the fallback ran, reopen the clip if needed.
+   the receiver format.
 2. Repeat with DTS-HD, a different player, a normal Back exit and PCM. Check
    that pausing in the foreground, jumping back immediately, picture-in-picture
    and actual background playback are left alone.

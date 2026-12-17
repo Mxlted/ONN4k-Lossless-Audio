@@ -31,8 +31,8 @@ ui_print "  in memory after each boot."
 ui_print "- First install selects Passthrough. Upgrades keep your"
 ui_print "  output mode. Use Action to check it after reboot."
 ui_print "- To turn it off: disable or remove it in Magisk and reboot."
-ui_print "- Home tries to release HDMI while keeping Stremio paused."
-ui_print "  If Stop is needed you may have to reopen the title."
+ui_print "- App switching restores PCM after a player pauses passthrough."
+ui_print "  Return to your player and press Play to resume."
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/service.sh" 0 0 0755

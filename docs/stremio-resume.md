@@ -1,11 +1,50 @@
-# Keeping a Stremio title open after Home
+# HDMI audio when switching players
 
-The v2.4 release uses the same audio code and settings as the v2.13-test
-build tested on the US onn 4K Pro. Only the version and version code
-changed in the Magisk ZIP. The test labels below identify the builds
-used for each measurement.
+The original v2.4 ZIP (Magisk code 16) used a seek only for Stremio. The
+revised ZIP (code 17) checks player capabilities and the paused HDMI track
+for all apps. It supports Home and direct app changes. The [recovery guide](playback-and-recovery.md#audio-after-pressing-home)
+describes the current behavior and opt-out.
 
-## Faster switching in v2.4
+## Plex and SmartTube
+
+Plex 2026.24.0 on the US onn 4K Pro removed its Android media session after
+Home. Its Dolby Digital Plus track stayed paused on the HDMI offload output.
+Stopping that track put it in standby but left the receiver in Dolby.
+Android’s I2S selector showed Stereo PCM even during playback because this
+stream used the transmitter’s SPDIF input. Both inputs feed the HDMI cable.
+
+A short 5.1 PCM track containing only silence used the direct PCM path and
+released the old bitstream. SmartTube played stereo audio while Plex stayed
+paused. Returning to Plex and pressing Play restored Dolby Digital Plus.
+The viewer confirmed sound in both apps. A separate test that invalidated
+offloaded tracks caused Plex to resume in stereo. The module does not use
+that approach.
+
+## Stremio and SmartTube
+
+The original Stremio seek tests below used ExoPlayer. In a later trial using
+silent PCM alone, HDMI switched to stereo. Android logged a video decoder
+reclamation request from SmartTube and Stremio reported a hardware decoder
+error. The revised helper prefers the seek for eligible paused sessions.
+
+Stremio’s VLC player used IEC 61937 to carry TrueHD and reported an unknown
+duration. Its HDMI output could stay in TrueHD after silent PCM. A separate
+experiment that allowed seeking with an unknown duration stalled playback,
+so the helper still requires a known duration. On a Home test with recovery
+disabled, VLC lost the video surface and the box reported no active video
+decoder while TrueHD was playing. Reopening the title restored picture and
+sound. These results do not establish support for all players or codecs.
+
+### Independent playback tests
+
+An Android test process on the same box played and paused generated Dolby
+Digital silence. With a Home event supplied to the listener and no media
+session, HDMI changed to PCM and the original track stayed paused. With
+a seekable local session, the same process received seeks to 58 seconds
+and back to 60 seconds and released its output. These tests exercised
+the two recovery paths independently of Plex and Stremio.
+
+### Faster switching in the original v2.4
 
 The original listener waited two seconds before each of its first two
 checks. On the same US onn 4K Pro, the v2.12-test Home event preceded the
@@ -32,14 +71,14 @@ still paused and out of view.
 | Immediate SmartTube launch using the packaged helper | 3.08 s | TrueHD |
 
 The tests above withheld the Stop fallback to check the seek in isolation.
-The installed version keeps the [guarded fallback](playback-and-recovery.md#audio-after-pressing-home).
+The original installed test build kept a guarded Stop fallback. Code 17 replaces it with silent PCM.
 After installation and reboot, the viewer used the remote to switch from
 Stremio through Home to SmartTube and back. HDMI changed to PCM in **2.79 s**
 from the Home event. The listener did not send Stop. Stremio resumed with
 7.1 TrueHD at 48 kHz, and the viewer confirmed Atmos. Timing can vary with
 the stream, device load and receiver.
 
-## Initial tests with v2.12-test
+### Initial tests with v2.12-test
 
 On the US onn 4K Pro running Android 14, Stremio 1.14.1 resumed a TrueHD
 title with Atmos after SmartTube played stereo audio. The first successful

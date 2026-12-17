@@ -2,11 +2,15 @@
 # inactive, fully PAUSED bitstream still keeping its HDMI output awake.
 # The "Type" column is blank for a normal track. Reject unfamiliar layouts.
 (/may be deadlocked/ || /DUMP TIMEOUT/ || /DUMP OF SERVICE TIMEOUT/) { bad = 1 }
-# A stopped AudioTrack and a standby offload thread can still leave the
-# physical output in TrueHD. Read the selected item, not the capability list.
-/^[ \t]*[0-9]+[ \t]+ENUM[ \t]+1[ \t]+Audio I2S to HDMITX Format[ \t]/ {
-    if (match($0, /> [A-Za-z0-9 .()-]+,/))
-        wire = substr($0, RSTART + 2, RLENGTH - 3)
+# The transmitter selects one of two paths. The unused I2S control can
+# still say Stereo PCM throughout a Dolby Digital Plus movie on SPDIF.
+/^audio source: / { source = $3; next }
+/^[ \t]*[0-9]+[ \t]+ENUM[ \t]+1[ \t]+Audio (spdif format|I2S to HDMITX Format)[ \t]/ {
+    if (match($0, /> [A-Za-z0-9 .()-]+,/)) {
+        selected = substr($0, RSTART + 2, RLENGTH - 3)
+        if ($5 == "spdif") spdif = selected
+        else i2s = selected
+    }
 }
 /^(Input|Output) thread / {
     output = ($1 == "Output")
@@ -26,6 +30,7 @@
 }
 /^[ \t]*Output devices:/ {
     hdmi = /(HDMI|AUX_DIGITAL)/
+    if (direct && encoded && hdmi && awake) possible = 1
     if (direct && report == 1 && format ~ /^\([A-Z0-9_]+\)$/)
         printf "Direct/offload:    %s HDMI=%s awake=%s\n", format, (hdmi ? "yes" : "no"), (awake ? "yes" : "no")
 }
@@ -50,24 +55,28 @@ rows {
     }
 }
 END {
-    if (report == 1) {
+    if (source == "SPDIF") wire = spdif
+    else if (source == "I2S") wire = i2s
+    else if (i2s == spdif || spdif == "") wire = i2s
+    is_pcm = wire ~ /^(Stereo PCM|Multi-channel LPCM|HIGH SR Stereo LPCM)$/
+    if (report == 5) {
+        if (!bad && possible && !is_pcm) print "candidate"
+    } else if (report == 1) {
         printf "AudioFlinger:      %s, active output=%s, paused HDMI matches=%d\n", \
             (bad || !threads ? "unavailable" : "readable"), (busy ? "yes" : "no"), count
         if (!bad && wire != "") print "HDMI transmitter:  " wire
     } else if (report == 4) {
         if (bad || !threads || wire == "") exit
-        if (wire ~ /^(Stereo PCM|Multi-channel LPCM|HIGH SR Stereo LPCM)$/) print "PCM"
+        if (is_pcm) print "PCM"
         else if (count == 1 && !busy &&
                  wire ~ /^(Dolby TrueHD|Dolby Digital|Dolby Digital Plus|DTS|DTS-HD|DTS-HD MA|DTS RAW Mode)$/)
             print id
     } else if (report == 3) {
-        if (bad || !threads) print "Stop requested, release unconfirmed"
-        else if (count) print "Paused HDMI track still present after stop request"
-        else if (wire ~ /^(Stereo PCM|Multi-channel LPCM|HIGH SR Stereo LPCM)$/)
-            print "Stop requested, HDMI reports PCM"
-        else if (wire != "") print "Stop requested, HDMI still reports a bitstream"
-        else print "Stop requested, HDMI format unconfirmed"
-    } else if (count == 1 && !busy && !bad) print id
+        if (bad || !threads || wire == "") print "PCM requested, release unconfirmed"
+        else if (is_pcm) print "Silent track, HDMI reports PCM"
+        else print "Silent track, HDMI still reports a bitstream"
+    } else if (report == 2 && !bad && is_pcm) print "HDMI already reports PCM"
+    else if (count == 1 && !busy && !bad) print id
     else if (report == 2) {
         if (bad || !threads) print "AudioFlinger unavailable"
         else if (busy) print "Skipped (active output)"

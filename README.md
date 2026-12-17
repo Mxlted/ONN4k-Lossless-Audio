@@ -4,14 +4,15 @@
 
 [Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4) · [Setup and troubleshooting](docs/playback-and-recovery.md)
 
-**Switch apps and resume Atmos.** Press **Home** during a TrueHD/Atmos movie
-in Stremio, play stereo audio in another app such as SmartTube, then return
-to Stremio and press **Play**. On the tested US box, HDMI switched to PCM
-in about three seconds and Atmos resumed without reopening the movie.
+**Switch apps without losing sound.** Press **Home** during passthrough
+playback, open a stereo app such as SmartTube, then go back to your player
+and press **Play**. The module also checks direct app switches. It looks
+for a paused HDMI stream from the app you just left. Any player can qualify.
 
-If Stremio keeps HDMI busy, v2.4 briefly seeks back and returns to the paused
-position. Some streams may still need a Stop, which can require reopening
-the title. See [how Home recovery works](docs/playback-and-recovery.md#audio-after-pressing-home).
+On the US onn 4K Pro we tested Plex with Dolby Digital Plus and Stremio’s
+ExoPlayer with TrueHD/Atmos. **Stremio’s VLC player can still leave HDMI
+locked or return with a black screen.** If that happens, back out and reopen
+the title. See [how recovery works](docs/playback-and-recovery.md#audio-after-pressing-home).
 
 This fork builds on [kushmint’s v2.3](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/tag/v2.3),
 including 7.1 DTS-HD MA and DTS:X passthrough in ExoPlayer apps such as Nuvio
@@ -48,8 +49,8 @@ and a receiver or soundbar that can decode the format.
 ## Tested on
 
 [Upstream](https://github.com/kushmint/ONN4k-Lossless-Audio/tree/v2.3) tested
-passthrough on the two firmware builds below. The [Stremio and SmartTube
-switching tests](docs/stremio-resume.md) used the US unit with Stremio 1.14.1.
+passthrough on the two firmware builds below. The [app switching tests](docs/stremio-resume.md)
+used the US unit with Plex 2026.24.0, Stremio 1.14.1 and SmartTube.
 
 | | Canadian unit | US unit |
 |---|---|---|
@@ -228,8 +229,11 @@ The module also enables hidden audio options that onn left in the firmware:
 ## Changelog
 
 ### v2.4
-- Release HDMI for stereo audio after leaving Stremio through Home. On
-  supported videos, press Play to resume TrueHD/Atmos at the paused position.
+- Release HDMI for stereo audio when switching away from a paused player.
+  Use the player’s seek controls when available or a short silent PCM track
+  when the app closes its media session. Check both HDMI audio paths.
+- This revision of v2.4 uses Magisk version code 17. Flash it over the
+  original v2.4 (code 16) to get the app-independent fix.
 - Handle split and combined DTS frames and cap output bursts at 32 KiB.
 - Preserve the selected output mode across reboots, check audio services
   and mounts at startup, and recover Passthrough after an audio HAL reset.
@@ -274,7 +278,7 @@ see [how to disable this module over ADB](docs/playback-and-recovery.md#removing
 - `module/common/dtshd.sh` — boot-time patching/mounting of the DTS-HD pieces
 - `patch_hal.py`, `patch_hal_us.py` — reproduce the patched HALs from the stock binaries
 - `src/dtshd/` — replacement DTS decoder source, wrapper patcher, and reverse-engineering notes
-- `src/recovery/` — Android helper for paused tracks and Stremio sessions
+- `src/recovery/` — Android helper for paused media sessions and silent PCM
 - `src/kernel/` — the 192 kHz kernel helper and how to build it
 - `src/overlay/` — the Settings overlay and its build script
 

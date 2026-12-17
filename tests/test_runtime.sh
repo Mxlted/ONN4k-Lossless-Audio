@@ -175,7 +175,7 @@ dumpsys)
 	media.audio_flinger)
 		if [ -e race ]; then
 			echo sample >> samples
-			if [ "$(wc -l < samples)" = 2 ]; then
+			if [ "$(wc -l < samples)" = 3 ]; then
 				if [ "$(cat race)" = pcm ]; then echo 0 > mode; else : > proc/modules; fi
 			fi
 		fi
@@ -184,16 +184,17 @@ dumpsys)
 logcat) cat events ;;
 app_process)
 	[ -f "$CLASSPATH" ] || exit 2
-	if [ "$3" = --stremio ]; then
-		read -r pid session || exit 3
-		[ -n "$pid" ] && [ -n "$session" ] || exit 3
-		set -- "$1" "$2" "$pid" "$session" com.stremio.one
-	fi
-	echo "$*" >> requests
+	[ "$3" = --handoff ] || exit 2
+	read -r pid session pkg retry || exit 3
+	[ -n "$pid" ] && [ -n "$session" ] && [ -n "$pkg" ] || exit 3
+	echo "$1 $2 $pid $session $pkg${retry:+ $retry}" >> requests
 	if [ -e proxy_error ]; then exit 2; fi
-	if [ -e after_seek ] && [ "$#" = 5 ]; then
+	if [ -e after_seek ] && [ -z "$retry" ]; then
 		cp after_seek audio
-		echo "seek $3 $4 91234"
+		echo "seek $pid $session 91234"
+	else
+		if [ -e after_pcm ]; then cp after_pcm audio; fi
+		echo pcm
 	fi ;;
 *) exit 2 ;;
 esac
@@ -318,7 +319,7 @@ printf 'Output thread 0xb (MIXER):\n  1 Tracks of which 1 are active\n' >> "$roo
 eq "$(paused_output)" ""
 
 # Run the full activity stream for unrelated apps with different codecs.
-for pair in "com.stremio.one:DOLBY_TRUEHD" "org.example.player:E_AC3_JOC" "org.other.tv:DTS_HD"; do
+for pair in "com.stremio.one:DOLBY_TRUEHD" "com.plexapp.android:E_AC3_JOC" "org.example.player:E_AC3_JOC" "org.other.tv:DTS_HD"; do
 	app=${pair%:*}
 	sed "s/DOLBY_TRUEHD/${pair#*:}/" "$root/sample" > "$root/audio"
 	printf '%s:video\000' "$app" > "$PROC/42/cmdline"
@@ -326,13 +327,9 @@ for pair in "com.stremio.one:DOLBY_TRUEHD" "org.example.player:E_AC3_JOC" "org.o
 	: > "$root/requests"
 	rm -f "$STATE/home.attempt"
 	read_activities < "$root/events"
-	if [ "$app" = com.stremio.one ]; then
-		eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73 com.stremio.one"
-	else
-		eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73"
-	fi
+	eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73 $app"
 done
-eq "$(cat "$STATE/home.result")" "Paused HDMI track still present after stop request"
+eq "$(cat "$STATE/home.result")" "PCM requested, release unconfirmed"
 read_activities < "$root/events"
 eq "$(wc -l < "$root/requests")" 1
 echo 130.20 800.00 > "$PROC/uptime"
@@ -350,13 +347,13 @@ mkdir "$PROC/50"
 printf 'second.app\000' > "$PROC/50/cmdline"
 sed -e 's/42 /50 /' -e 's/73 /81 /' -e 's/101 /109 /' "$root/sample" > "$root/audio"
 check_home second.app tv.launcher
-eq "$(tail -n 1 "$root/requests")" "/system/bin PausedTrack 50 81"
+eq "$(tail -n 1 "$root/requests")" "/system/bin PausedTrack 50 81 second.app"
 cp "$root/sample" "$root/audio"
 check_home "$app" tv.launcher
 eq "$(wc -l < "$root/requests")" 3
 sed 's/73 /85 /' "$root/sample" > "$root/audio"
 check_home "$app" tv.launcher
-eq "$(tail -n 1 "$root/requests")" "/system/bin PausedTrack 42 85"
+eq "$(tail -n 1 "$root/requests")" "/system/bin PausedTrack 42 85 $app"
 sed 's/101 /110 /' "$root/sample" > "$root/audio"
 check_home "$app" tv.launcher
 eq "$(wc -l < "$root/requests")" 5
@@ -370,11 +367,12 @@ echo "Independent Home cooldowns for players, sessions and ports passed"
 for busy_at in 1 2; do
 	cp "$root/sample" "$root/audio"
 	: > "$root/requests"
+	: > "$root/busy-waits"
 	(
-		waited=0
 		# shellcheck disable=SC2329 # called by check_home
 		sleep() {
-			waited=$((waited+1))
+			echo wait >> "$root/busy-waits"
+			waited=$(wc -l < "$root/busy-waits")
 			if [ "$waited" = "$busy_at" ]; then
 				printf 'Output thread 0xb (MIXER):\n  1 Tracks of which 1 are active\n' >> "$root/audio"
 			fi
@@ -383,7 +381,7 @@ for busy_at in 1 2; do
 		}
 		read_activities < "$root/events"
 	)
-	eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73"
+	eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73 $app"
 	eq "$(wc -l < "$STATE/home.attempt")" 1
 	rm "$STATE/home.attempt"
 done
@@ -392,9 +390,9 @@ printf 'Output thread 0xb (MIXER):\n  1 Tracks of which 1 are active\n' >> "$roo
 (
 	waited=0
 	# shellcheck disable=SC2329 # called by check_home
-	sleep() { waited=$((waited+1)); [ "$waited" -le 4 ] || die "unbounded Home checks"; }
+	sleep() { printf '%s\n' "$1" >> "$root/checks"; }
 	read_activities < "$root/events"
-	eq "$waited" 3
+	eq "$(wc -l < "$root/checks")" 6
 )
 eq "$(cat "$STATE/home.result")" "Skipped (active output)"
 (
@@ -402,13 +400,14 @@ eq "$(cat "$STATE/home.result")" "Skipped (active output)"
 	# shellcheck disable=SC2329 # called by check_home
 	sleep() {
 		waited=$((waited+1))
+		echo wait >> "$root/pip-waits"
 		if [ "$waited" = 2 ]; then
 			cp "$root/sample" "$root/audio"
 			echo "Task mode=pinned" >> "$root/tasks"
 		fi
 	}
 	read_activities < "$root/events"
-	eq "$waited" 2
+	eq "$(wc -l < "$root/pip-waits")" 2
 )
 sed -i '$d' "$root/tasks"
 [ ! -s "$root/requests" ] || die "stop during active audio or PiP"
@@ -432,7 +431,7 @@ echo 3 > "$root/mode"
 	check_home "$app" tv.launcher
 )
 [ ! -s "$root/requests" ] || die "unexpected stop request"
-if grep -Eq 'stremio|other.tv|example.player|tv.launcher|42 73' "$LOG" "$STATE/home.result"; then
+if grep -Eq 'stremio|plexapp|other.tv|example.player|tv.launcher|42 73' "$LOG" "$STATE/home.result"; then
 	die "saved client information"
 fi
 printf 'DUMP TIMEOUT\n' >> "$root/audio"
@@ -447,7 +446,7 @@ for change in pcm unloaded; do
 	echo "$change" > "$root/race"
 	: > "$root/samples"
 	check_home "$app" tv.launcher
-	eq "$(wc -l < "$root/samples")" 2
+	eq "$(wc -l < "$root/samples")" 3
 	[ ! -s "$root/requests" ] && [ ! -e "$STATE/home.attempt" ] || die "late $change still dispatched"
 	echo 3 > "$root/mode"
 	echo 't9015rate 1' > "$PROC/modules"
@@ -462,7 +461,7 @@ eq "$(wc -l < "$root/reads")" 2
 grep -q 'foreground' "$STATE/home.result" || die "unreported return to player"
 mv "$root/launcher" "$root/tasks"
 rm "$root/return_during_read"
-echo "Foreground change during final Binder read cancels Home stop without cooldown"
+echo "Foreground change during final Binder read cancels recovery without cooldown"
 
 # Device reproduction: a paused OFFLOAD track in Stremio still holds the
 # transmitter in Dolby TrueHD while another app is actively mixing PCM.
@@ -500,7 +499,7 @@ EOF
 		read_activities < "$root/handoff"
 	done
 	mv "$root/next-app" "$root/tasks"
-	# An unrelated package cannot use the relaxed foreground or PCM checks.
+	# A different source package must still match the HDMI track owner.
 	check_home other.app tv.launcher
 	[ ! -s "$root/requests" ] || die "unsafe handoff"
 	read_activities < "$root/handoff"
@@ -533,9 +532,9 @@ EOF
 		early|late)
 			eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73 com.stremio.one"
 			if [ "$timing" = early ]; then
-				eq "$(paste -sd, "$root/waits")" "0.75,0.25,2"
+				eq "$(paste -sd, "$root/waits")" "0.75,0.25,1"
 			else
-				eq "$(paste -sd, "$root/waits")" "0.75,0.25,0.5,1,2,0.25,2"
+				eq "$(paste -sd, "$root/waits")" "0.75,0.25,0.5,1,2,0.25,1"
 			fi ;;
 		*) [ ! -s "$root/requests" ] && [ ! -e "$STATE/home.attempt" ] || die "early request on $timing" ;;
 		esac
@@ -544,11 +543,11 @@ EOF
 	done
 	echo 'topResumedActivity=ActivityRecord{123 u0 other.app/.Play t42}' > "$root/tasks"
 	sed -e 's/ P / S /' -e 's/Standby: no/Standby: yes/' "$root/offload" > "$root/audio"
-	eq "$(paused_output 3)" "Stop requested, HDMI still reports a bitstream"
+	eq "$(paused_output 3)" "Silent track, HDMI still reports a bitstream"
 	sed -i 's/Stereo PCM, DTS, > Dolby TrueHD/> Stereo PCM, DTS, Dolby TrueHD/' "$root/audio"
-	eq "$(paused_output 3)" "Stop requested, HDMI reports PCM"
+	eq "$(paused_output 3)" "Silent track, HDMI reports PCM"
 	echo 'DUMP TIMEOUT' >> "$root/audio"
-	eq "$(paused_output 3)" "Stop requested, release unconfirmed"
+	eq "$(paused_output 3)" "PCM requested, release unconfirmed"
 	# Stremio can immediately allocate a new port with the same session.
 	# Standby does not identify the format actually reaching HDMI.
 	sed -e 's/101 P /102 I /' -e 's/Standby: no/Standby: yes/' "$root/offload" > "$root/idle"
@@ -596,6 +595,63 @@ EOF
 	printf '%s:video\000' "$app" > "$PROC/42/cmdline"
 )
 echo "Stremio to Home to active PCM, launcher restart and physical HDMI readback passed"
+
+# Plex unregisters its controller on Home. The active SPDIF path carries
+# E-AC3 JOC even while the unused I2S selector already says Stereo PCM.
+(
+	HDMI_CONFIG=$root/hdmi_config
+	printf 'audio source: SPDIF\n' > "$HDMI_CONFIG"
+	cp "$root/audio" "$root/pre-plex"
+	cp "$root/tasks" "$root/pre-plex-tasks"
+	sed -e 's/DOLBY_TRUEHD/E_AC3_JOC/' -e 's/(DIRECT)/(OFFLOAD)/' "$root/sample" > "$root/plex"
+	cat >> "$root/plex" <<'EOF'
+14 ENUM 1 Audio spdif format   Stereo PCM, DTS, > Dolby Digital Plus, DTS-HD MA,
+73 ENUM 1 Audio I2S to HDMITX Format   > Stereo PCM, DTS, Dolby Digital Plus, Dolby TrueHD,
+EOF
+	cat "$root/mixer" "$root/plex" > "$root/audio"
+	paused_output 1 | grep -q 'HDMI transmitter:  Dolby Digital Plus' || die "SPDIF Dolby hidden"
+	eq "$(paused_output 4 1)" "42 73 101"
+	echo 'audio source: I2S' > "$HDMI_CONFIG"
+	eq "$(paused_output 4 1)" PCM
+	eq "$(paused_output 5)" ""
+	echo 'audio source: unknown' > "$HDMI_CONFIG"
+	eq "$(paused_output 4 1)" ""
+	echo 'audio source: I2S' > "$HDMI_CONFIG"
+	sed 's/> Stereo PCM, DTS, Dolby Digital Plus, Dolby TrueHD/Stereo PCM, DTS, Dolby Digital Plus, > Dolby TrueHD/' "$root/plex" > "$root/audio"
+	paused_output 1 | grep -q 'HDMI transmitter:  Dolby TrueHD' || die "wrong I2S selector"
+	eq "$(paused_output 5)" candidate
+	cat "$root/mixer" "$root/plex" > "$root/audio"
+	echo 'audio source: SPDIF' > "$HDMI_CONFIG"
+	sed 's/Stereo PCM, DTS, > Dolby Digital Plus/> Stereo PCM, DTS, Dolby Digital Plus/' "$root/audio" > "$root/after_pcm"
+	for name in com.plexapp.android com.stremio.one any.new.player; do
+		for route in direct home; do
+			: > "$root/requests"
+			rm -f "$STATE/home.attempt"
+			cat "$root/mixer" "$root/plex" > "$root/audio"
+			printf '%s:service\000' "$name" > "$PROC/42/cmdline"
+			echo 'topResumedActivity=ActivityRecord{ab12 u0 next.video/.Playback t21}' > "$root/tasks"
+			{
+				printf '[0,%s/.Video,resume]\n' "$name"
+				if [ "$route" = home ]; then echo '[0,tv.launcher/.Home,resume]'; fi
+				echo '[0,next.video/.Playback,resume]'
+			} > "$root/switched"
+			read_activities < "$root/switched"
+			eq "$(cat "$root/requests")" "/system/bin PausedTrack 42 73 $name"
+			eq "$(cat "$STATE/home.result")" "Silent track, HDMI reports PCM"
+			eq "$(paused_output 2 1)" "HDMI already reports PCM"
+			rm -f "$STATE/home.attempt"
+			read_activities < "$root/switched"
+			eq "$(wc -l < "$root/requests")" 1
+		done
+	done
+	! grep -Eq 'com.plexapp|any.new|next.video' "$LOG" "$STATE/home.result" || die "leaked player"
+	mv "$root/pre-plex" "$root/audio"
+	mv "$root/pre-plex-tasks" "$root/tasks"
+	printf '%s:video\000' "$app" > "$PROC/42/cmdline"
+	rm -f "$root/after_pcm"
+	: > "$root/requests"
+)
+echo "App-independent Home and direct switches, active SPDIF and concurrent PCM passed"
 
 # Verify the mode toggle is conditional on both independent readings.
 : > "$root/modes"

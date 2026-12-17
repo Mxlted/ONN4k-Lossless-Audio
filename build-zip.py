@@ -1,18 +1,77 @@
 #!/usr/bin/env python3
-"""Zips up module/ into something you can flash in Magisk."""
-import os, zipfile
+"""Build the Magisk ZIP from a fixed manifest, on Windows or Unix."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import hashlib
+import re
+import zipfile
 
-root = os.path.dirname(os.path.abspath(__file__))
-src = os.path.join(root, 'module')
-prop = dict(l.strip().split('=', 1) for l in open(os.path.join(src, 'module.prop')) if '=' in l)
-out = os.path.join(root, f"onn-lossless-passthrough-{prop['version']}.zip")
+ROOT = Path(__file__).resolve().parent
+INSTALLER = 'META-INF/com/google/android/update-binary'
+TEXT = (
+    INSTALLER, 'META-INF/com/google/android/updater-script', 'module.prop',
+    'service.sh', 'customize.sh', 'uninstall.sh', 'action.sh',
+    'common/compat.sh', 'common/apply.sh', 'common/dtshd.sh',
+    'common/policy.awk', 'common/home.sh', 'common/paused.awk', 'common/watch.sh',
+)
+HALS = {'hal/audio.primary.amlogic.patched.so': 'HAL_PATCHED_CA',
+        'hal/audio.primary.amlogic.patched.us.so': 'HAL_PATCHED_US'}
+DECODER = 'hal/libHwAudio_dtshd.so'
+HELPER = 'common/PausedTrack.jar'
+BINARY = (*HALS, DECODER, HELPER, 'kernel/t9015rate.ko',
+          'system/product/overlay/OnnTrueHDSettingsOverlay.apk')
 
-with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-    for r, _, fs in sorted(os.walk(src)):
-        for f in sorted(fs):
-            path = os.path.join(r, f)
-            info = zipfile.ZipInfo(os.path.relpath(path, src), (2026, 11, 16, 0, 0, 0))
-            info.external_attr = (0o755 if f.endswith(('.sh', 'update-binary')) else 0o644) << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
-            z.writestr(info, open(path, 'rb').read())
-print(out)
+
+def payload(root=ROOT):
+    source = root / 'module'
+    entries = {}
+    for name in (*TEXT, *BINARY):
+        data = (source / name).read_bytes()
+        if not data:
+            raise ValueError(f'Empty module file: {name}')
+        if name in TEXT:
+            data = data.replace(b'\r\n', b'\n')
+            if b'\r' in data or b'\0' in data or data.startswith(b'\xef\xbb\xbf'):
+                raise ValueError(f'Unexpected line endings, NUL or BOM: {name}')
+        entries[name] = data
+
+    prop = dict(line.split('=', 1) for line in entries['module.prop'].decode().splitlines() if '=' in line)
+    version = prop['version']
+    if not re.fullmatch(r'v[\w.-]+', version):
+        raise ValueError('Invalid version in module.prop')
+    for name, constant in HALS.items():
+        digest = hashlib.sha256(entries[name]).hexdigest()
+        if f'{constant}={digest}' not in entries['common/compat.sh'].decode().splitlines():
+            raise ValueError(f'{name} does not match {constant}')
+    rebuilt = root / 'src/dtshd/libHwAudio_dtshd.so'
+    if rebuilt.exists() and rebuilt.read_bytes() != entries[DECODER]:
+        raise ValueError('Stale decoder in module/. Run sh src/dtshd/build.sh --install')
+    if entries[DECODER][:6] != b'\x7fELF\x01\x01' or entries[DECODER][16:20] != b'\x03\x00\x28\x00':
+        raise ValueError('Expected an ARM32 little-endian decoder shared library')
+    if hashlib.sha256(entries['kernel/t9015rate.ko']).hexdigest() != (
+            '455884ee87a75ef47731c6653c17cb813cefb066ee41bbc4137ad1fec86eee61'):
+        raise ValueError('Expected the original t9015rate kernel helper')
+    with zipfile.ZipFile(source / HELPER) as jar:
+        if not jar.read('classes.dex').startswith(b'dex\n'):
+            raise ValueError('Invalid paused track helper')
+    return entries, version
+
+
+def build(root=ROOT):
+    entries, version = payload(root)
+    output = root / f'onn-lossless-passthrough-{version}.zip'
+    with TemporaryDirectory(dir=root) as tmp:
+        staged = Path(tmp) / output.name
+        with zipfile.ZipFile(staged, 'w') as archive:
+            for name, data in sorted(entries.items()):
+                info = zipfile.ZipInfo(name, (2026, 11, 16, 0, 0, 0))
+                info.create_system = 3  # Unix permissions, even on Windows
+                mode = 0o755 if name == INSTALLER or name.endswith('.sh') else 0o644
+                info.external_attr = (0o100000 | mode) << 16
+                archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+        staged.replace(output)
+    return output
+
+
+if __name__ == '__main__':
+    print(build())

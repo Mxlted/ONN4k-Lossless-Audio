@@ -11,11 +11,22 @@ PATCHES = [
   (0x64b6, bytes.fromhex("0221"), bytes.fromhex("0821")),  # MOVS R1,#2 -> #8: raw ch=8 => select_digital_device picks HBR device 2
   (0x64be, bytes.fromhex("18bf4bf68033"), bytes.fromhex("00bf00bf00bf")),  # IT NE; MOVWNE R3,#0xBB80 -> NOPs
 ]
-src, dst = sys.argv[1:3]
-d = bytearray(open(src,"rb").read())
-assert len(d) == 69612, "unexpected size %d" % len(d)
-for off, old, new in PATCHES:
-    assert d[off:off+len(old)] == old, "bytes at %#x are %s, expected %s" % (off, d[off:off+len(old)].hex(), old.hex())
-    d[off:off+len(new)] = new
-open(dst,"wb").write(d)
-print("patched ->", dst, hashlib.sha256(d).hexdigest()[:16])
+
+def patch(src, dst):
+    with open(src, "rb") as f:
+        d = bytearray(f.read())
+    if len(d) != 69612:
+        raise ValueError("unexpected size %d" % len(d))
+    for off, old, new in PATCHES:
+        if d[off:off+len(old)] != old:
+            raise ValueError("bytes at %#x are %s, expected %s" % (off, d[off:off+len(old)].hex(), old.hex()))
+        d[off:off+len(new)] = new
+    with open(dst, "wb") as out:
+        out.write(d)
+    print("patched ->", dst, hashlib.sha256(d).hexdigest()[:16])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: patch_amladecs.py <stock-wrapper> <output>")
+    patch(*sys.argv[1:])

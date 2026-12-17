@@ -1,0 +1,12 @@
+*.sh text eol=lf
+*.awk text eol=lf
+src/dtshd/*.c text eol=lf
+src/dtshd/*.h text eol=lf
+tests/*.c text eol=lf
+build-zip.py text eol=lf
+module/module.prop text eol=lf
+module/META-INF/** text eol=lf
+*.so binary
+*.ko binary
+*.apk binary
+*.jar binary

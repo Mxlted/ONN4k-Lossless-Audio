@@ -1,34 +1,36 @@
 # onn 4K Pro — Full Lossless Audio Passthrough
 
-### ⬇️ [Download onn-lossless-passthrough-v2.3.zip](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/latest/download/onn-lossless-passthrough-v2.3.zip)
-Flash it in Magisk and reboot. [All releases](https://github.com/kushmint/ONN4k-Lossless-Audio/releases)
+### [Download onn-lossless-passthrough-v2.4.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4/onn-lossless-passthrough-v2.4.zip)
+
+[Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4) · [Setup and troubleshooting](docs/playback-and-recovery.md)
+
+**Switch apps and resume Atmos.** Press **Home** during a TrueHD/Atmos movie
+in Stremio, play stereo audio in another app such as SmartTube, then return
+to Stremio and press **Play**. On the tested US box, HDMI switched to PCM
+in about three seconds and Atmos resumed without reopening the movie.
+
+If Stremio keeps HDMI busy, v2.4 briefly seeks back and returns to the paused
+position. Some streams may still need a Stop, which can require reopening
+the title. See [how Home recovery works](docs/playback-and-recovery.md#audio-after-pressing-home).
+
+This fork builds on [kushmint’s v2.3](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/tag/v2.3),
+including 7.1 DTS-HD MA and DTS:X passthrough in ExoPlayer apps such as Nuvio
+and Just Player.
 
 ---
 
-**Unlock the full potential of your onn 4K Pro's audio.** This Magisk module
-enables **Dolby TrueHD/Atmos** and **DTS-HD Master Audio/DTS:X** bitstream
-passthrough over HDMI — the lossless audio formats that Blu-ray and 4K UHD
-movies were meant to be heard in.
-
-Out of the box, the onn 4K Pro silently downgrades every lossless audio track
-to lossy Dolby Digital Plus or plain PCM before it even reaches your receiver.
-You're losing quality on every movie and you'd never know. The hardware is
-perfectly capable of sending lossless audio — Amlogic just left it gated in the
-firmware.
-
-**This module removes those gates.** One flash, one reboot, and your $20
-streaming box sends the same bit-perfect lossless audio that $200+ players do.
+This Magisk module enables **Dolby TrueHD/Atmos** and **DTS-HD Master Audio/DTS:X**
+passthrough over HDMI on the **2026 onn 4K Pro (S905X5M)**. You need a
+[supported firmware build](#tested-on), a player that supports passthrough
+and a receiver or soundbar that can decode the format.
 
 ## What you get
 
-- **Dolby TrueHD & Dolby Atmos** passthrough — the full lossless Dolby
-  experience, not a decode-and-re-wrap
-- **DTS-HD Master Audio & DTS:X** passthrough — real lossless DTS (HDMI
-  high-bit-rate), not the DTS core downgrade
-- **Zero configuration** — the module handles everything behind the scenes
-  after each boot
-- **Fully reversible** — nothing is written to system partitions. Everything
-  runs in memory. Disable the module and reboot to go back to stock
+- **Lossless audio** — send the original TrueHD or DTS-HD stream to your receiver.
+- **Automatic setup** — the module selects Passthrough on first install and
+  keeps your output preference across reboots.
+- **Reversible changes** — the system partitions stay untouched. Disable the
+  module and reboot to unload the patches.
 - **Bonus unlocks** — Dolby DRC, DTS DRC, and other hidden audio settings that
   onn left in the firmware but hid from the UI
 
@@ -45,7 +47,9 @@ streaming box sends the same bit-perfect lossless audio that $200+ players do.
 
 ## Tested on
 
-Two units, with **different firmware builds** (and different audio HALs):
+[Upstream](https://github.com/kushmint/ONN4k-Lossless-Audio/tree/v2.3) tested
+passthrough on the two firmware builds below. The [Stremio and SmartTube
+switching tests](docs/stremio-resume.md) used the US unit with Stremio 1.14.1.
 
 | | Canadian unit | US unit |
 |---|---|---|
@@ -80,21 +84,21 @@ If you get it working on another firmware, open an issue.
 
 ## Install
 
-1. Root your onn 4K Pro with Magisk. Don't have root yet? Use the unlock and
-   root script: [onn-4k-pro-2026-unlock-root](https://github.com/kushmint/onn-4k-pro-2026-unlock-root).
-2. Flash `onn-lossless-passthrough-v2.3.zip` in Magisk and reboot.
-3. About a minute after boot, the sound cuts out briefly as the module kicks in.
-4. Done.
+If you have the older **TrueHD/Atmos Passthrough** module installed, disable it
+and reboot first. Existing **Lossless Audio Passthrough** installs update in place.
 
-If you have the older "TrueHD/Atmos Passthrough" module installed, disable it
-first — the two modules patch the same files and can't both be active.
+1. Make sure your onn 4K Pro is rooted with Magisk. See the [upstream root guide](https://github.com/kushmint/onn-4k-pro-2026-unlock-root).
+2. Flash [onn-lossless-passthrough-v2.4.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4/onn-lossless-passthrough-v2.4.zip) in Magisk and reboot.
+3. Allow about a minute for the audio services to restart. Audio cuts out briefly.
+4. Fresh installs select **Passthrough**. Upgrades keep your output mode.
+   Use **Action** in Magisk to check or change it.
 
 Play a movie with a TrueHD Atmos or DTS-HD MA soundtrack and check your
 receiver — it should show the full lossless format instead of PCM or a lossy
 re-encode. Use a player that sends the bitstream out (Nova, Kodi, VLC,
 Syncler/ExoPlayer all do).
 
-To build the zip yourself: `python3 build-zip.py`
+To build the ZIP yourself, run `python3 build-zip.py`.
 
 ## How it works
 
@@ -107,8 +111,8 @@ The HAL has an internal digital-audio mode: Auto (4) or Bypass (6). In Auto,
 Dolby's MS12 engine **decodes TrueHD to 8-channel PCM and re-wraps it as MAT 2.0
 (PCM)** — your receiver shows "Dolby Surround PCM". The TrueHD bypass
 (`dolby_truehd_bypass_process` → MAT encoder → HDMI) is keyed to Bypass mode in
-a dozen places, so the module sets the HAL to **Passthrough (Bypass)** after
-boot. That one change is what makes TrueHD/Atmos a true bitstream.
+a dozen places. With **Passthrough (Bypass)** selected, the receiver gets
+the original TrueHD/Atmos bitstream.
 
 ### TrueHD / Atmos
 
@@ -214,14 +218,21 @@ The module also enables hidden audio options that onn left in the firmware:
 - **96 kHz TrueHD** (rare — mostly music and test files) plays as stereo PCM.
   That's Dolby's own code on the box. 48 kHz TrueHD, which is what movies use,
   works fine.
-- **System sounds are silent during lossless playback.** That's normal for any
-  device doing bitstream passthrough — the HDMI link is carrying a raw encoded
-  stream, so PCM system sounds can't be mixed in. They come back as soon as
-  playback stops.
-- The module sets the HAL to Passthrough mode at boot, so the box behaves as
-  "passthrough" for every format your receiver supports.
+- **System sounds are silent during lossless playback.** HDMI carries an
+  encoded stream while passthrough is active. A paused player can keep the
+  link open after Home. See [Home recovery](docs/playback-and-recovery.md#audio-after-pressing-home).
+- The module keeps your selected output mode. If the audio HAL resets to
+  Auto while Passthrough is selected, [HAL recovery](docs/playback-and-recovery.md#hal-recovery)
+  can reapply it.
 
 ## Changelog
+
+### v2.4
+- Release HDMI for stereo audio after leaving Stremio through Home. On
+  supported videos, press Play to resume TrueHD/Atmos at the paused position.
+- Handle split and combined DTS frames and cap output bursts at 32 KiB.
+- Preserve the selected output mode across reboots, check audio services
+  and mounts at startup, and recover Passthrough after an audio HAL reset.
 
 ### v2.3
 - **7.1 DTS-HD MA and DTS:X now bitstream in ExoPlayer apps** (Nuvio, Just
@@ -253,14 +264,8 @@ The module also enables hidden audio options that onn left in the firmware:
 
 ## Removing it
 
-Disable or remove it in Magisk and reboot. If you can't get into Magisk:
-
-```
-adb shell su -c magisk --remove-modules
-```
-
-Then reboot. The stock firmware goes back to sending DD+/DTS core, nothing
-breaks.
+Disable or remove the module in Magisk and reboot. If Magisk is unavailable,
+see [how to disable this module over ADB](docs/playback-and-recovery.md#removing-it).
 
 ## Source
 
@@ -269,6 +274,7 @@ breaks.
 - `module/common/dtshd.sh` — boot-time patching/mounting of the DTS-HD pieces
 - `patch_hal.py`, `patch_hal_us.py` — reproduce the patched HALs from the stock binaries
 - `src/dtshd/` — replacement DTS decoder source, wrapper patcher, and reverse-engineering notes
+- `src/recovery/` — Android helper for paused tracks and Stremio sessions
 - `src/kernel/` — the 192 kHz kernel helper and how to build it
 - `src/overlay/` — the Settings overlay and its build script
 
@@ -278,5 +284,9 @@ breaks.
   module, kernel helper, and Settings overlay
 - DTS-HD MA / DTS:X lossless passthrough, the TrueHD bypass fix, and US-unit
   support by [kushmint](https://github.com/kushmint)
+- [volturra](https://github.com/volturra/ONN4k-Lossless-Audio/tree/81ca10f20e110dd80cbdc611f13e3e91464007ba)
+  for decoder, test and recovery work this fork builds on
+- [Mxlted](https://github.com/Mxlted/ONN4k-Lossless-Audio) for Stremio audio
+  switching, Atmos resume and the v2.4 integration
 
 The kernel helper is GPL-2.0.

@@ -3,16 +3,16 @@
 [Install](#install) · [Home recovery](#audio-after-pressing-home) · [HAL recovery](#hal-recovery) · [ADB verification](#adb-verification) · [Removal](#removing-it)
 
 This release, earlier test builds and [upstream v2.3](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/tag/v2.3)
-share a Magisk module ID. Flash v2.4.1 (Magisk version code 20) over
-v2.4 or either v2.4.1 test build to update in place.
+share a Magisk module ID. Flash v2.4.2 (Magisk version code 24) over an
+existing Lossless Audio Passthrough installation to update in place.
 
 ## Install
 
 1. Check your [firmware](../README.md#tested-on) and make sure Magisk is installed.
    Existing **Lossless Audio Passthrough** installs update in place.
    If you use the older **TrueHD/Atmos Passthrough** module, disable it and reboot first.
-2. Download [onn-lossless-passthrough-v2.4.1.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.1/onn-lossless-passthrough-v2.4.1.zip)
-   or run `python build-zip.py` from the v2.4.1 checkout. Flash the module
+2. Download [onn-lossless-passthrough-v2.4.2.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.2/onn-lossless-passthrough-v2.4.2.zip)
+   or run `python build-zip.py` from the v2.4.2 checkout. Flash the module
    ZIP in Magisk and reboot.
 3. Audio cuts out briefly while the module restarts the audio services.
    Check the module description after boot. On a fresh install the module
@@ -38,6 +38,11 @@ leave the selection intact while the stock HAL runs in AUTO. A working
 installation should report an active module and `Passthrough (HAL: BYPASS)`.
 PCM while the launcher is idle is normal. Check the HDMI format during playback.
 
+Before stopping audio services, the module checks that Magisk still
+enables the module and that the boot guard sync succeeded. A disable or removal
+request during startup cancels the attempt. If service stops have begun, the
+module rolls back. Cancellation does not lock out the firmware.
+
 An interrupted apply disables the module at the next boot. Check
 `/data/adb/onn_lossless/apply.log` before re-enabling it. A failed staging
 or apply attempt also records the firmware fingerprint and module version
@@ -60,7 +65,7 @@ Android while the receiver is still locked to the previous format.
 
 ### Switching between passthrough players
 
-Start the second title normally. The v2.4.1 audio policy lets
+Start the second title normally. The audio policy lets
 two clients hold separate outputs on each of the `compress offload` and
 `ms12 direct` profiles. Each profile permits one active stream at a time.
 This lets a paused player keep its output while the next player starts.
@@ -81,8 +86,10 @@ controls. There is no list of supported apps.
 
 - **A recently paused, seekable local session** can release its output when
   asked to seek. The helper seeks back up to two seconds, waits 100 ms and
-  requests the original position. Stremio 1.14.1 supported this during the
-  TrueHD/Atmos test. The player may briefly rebuffer or round to a keyframe.
+  requests the original position only if the source is still paused. A
+  started player under the source app's UID cancels that return seek.
+  Stremio 1.14.1 supported this during the TrueHD/Atmos test. The player
+  may briefly rebuffer or round to a keyframe.
   If you return during the seek, playback may resume up to two seconds earlier.
 - **A player without an active media session** can still hold HDMI. Plex
   2026.24.0 did this with Dolby Digital Plus. The helper opens its own 5.1
@@ -105,15 +112,31 @@ Home recovery is enabled by default for the Android owner profile. On an
 app change, the listener first looks for an awake HDMI bitstream on a direct
 or offload output. It waits 750 ms before checking for a paused track and
 another 250 ms to confirm a match. For slower players it backs off to two
-seconds between checks, with at most seven checks in all.
-If Android still shows a playing session after the track pauses, the helper
-checks again up to twice at 250 ms intervals before giving up.
+seconds between checks, with at most seven attempts to find a stable track.
+The helper starts after two matching observations so a slow pause cannot
+use up its timeout. If Android still shows a playing session after the track
+pauses, the helper checks again up to twice at 250 ms intervals.
 
-The player must have left the screen and Passthrough must still be selected.
-Two observations must agree on the process, audio session and port. Android
-must confirm the track is paused and belongs to the previous app’s UID.
-A second app can already be mixing stereo audio on HDMI. Recovery skips
-active playback by the source, picture-in-picture, conflicting outputs,
+Before the first request and again before a post-seek fallback, the listener
+checks Passthrough on both sides of the last AudioFlinger dump. A switch to
+PCM, a failed read, a changed track or an active destination bitstream cancels
+recovery. A cancelled initial check leaves the track eligible for a later
+attempt.
+
+The helper checks the paused track and its owner again before acting. A
+second app can keep mixing HDMI stereo if its process and audio session
+match an active PCM mixer track in the final dump.
+
+Android can keep reporting a VLC track as playing after you exit the video.
+The listener checks the track, process, session and port at the app switch
+and again just before recovery. It ignores that track only if both readings
+show the same disabled, inactive HDMI PCM track with zero frames played
+or queued and silent gain. This works across players without closing an
+app or stopping its audio. A new or unrecognized player cancels recovery.
+The helper receives these identifiers through a private pipe and discards
+them on exit.
+
+Recovery skips active playback by the source, picture-in-picture, conflicting outputs,
 ambiguous owners and remote sessions. A return to the original app cancels
 pending recovery. The helper sends no global media keys and never sends Play.
 
@@ -175,13 +198,16 @@ An explicit refusal clears that attempt even if Binder then stops replying.
 If the request may be queued, the monitor keeps checking. Within a boot,
 an unobserved request expires on the first readable check at or after
 90 seconds. After observing Automatic in time, the module keeps a separate
-restore record across outages and reboots. It restores Passthrough even during
+restore record across outages and reboots. It can finish the restore during
 the toggle cooldown. If the restore fails, it waits about a minute between
 attempts. After three failed writes it keeps the record and stops writing,
 even across HAL restarts. **Action** shows the pending state and can retry.
-Selecting PCM, Manual or Always cancels the pending restore. To choose
-Automatic intentionally, wait for the pending indicator to clear. While a
-refresh is pending, Automatic looks like the module's temporary selection.
+Selecting PCM, Manual or Always cancels a pending restore to Passthrough.
+If either write is already queued, the module remembers the latest choice
+within the same 90-second window. It reapplies that choice only if the
+queued write lands. To choose Automatic intentionally, wait for the pending
+indicator to clear. While a refresh is pending, Automatic looks like the
+module's temporary selection.
 
 ## ADB verification
 
@@ -221,8 +247,9 @@ confirm the Home fix.
   Without a usable core the packer caps the payload at the space
   available, which can cause a dropout. Rare 1024-sample frames still
   use 512-sample timing and can break up.
-- **Fragmented DTS input** uses a 32 KiB buffer with 12 extra bytes for
-  checking a possible new header on a sequential stream.
+- **Fragmented DTS input** uses a 32 KiB buffer with 15 extra bytes for
+  up to three alignment zeros and a 12-byte header. A partial sync or
+  header after those zeros can span calls, including after a seek.
   A partial frame consumes input with zero output until it can be framed.
   The vendor wrapper's handling of this and partially consumed input needs
   on-device testing. A split exactly after a complete core, its full padding
@@ -257,9 +284,10 @@ adb reboot
 
 Uninstall captures the original DroidAudio mode before the module files go
 away. The worker allows up to 150 two-second boot waits and 30 service
-attempts, and restores only if Passthrough or the module's unfinished
-temporary Automatic setting is selected. A new install or a different
-selected mode cancels the restore. Disabling alone does not
+attempts. It restores the original mode from Passthrough or an interrupted
+refresh. A newer choice recorded during a refresh takes priority if the
+queued write landed. A new install or a different selected mode cancels
+the restore. Disabling alone does not
 run the uninstall worker. If needed, choose Automatic in the sound menu
 before disabling or uninstalling.
 
@@ -281,9 +309,14 @@ The same project informed the startup, monitoring, verification and uninstall ch
 ## Host tests
 
 The runtime tests run entirely in a temporary directory with simulated Android
-commands. The C test uses the host compiler and sanitizers, including a
+commands. Run an individual group by appending `policy`, `handoff`, `players`,
+`hal` or `boot` to `busybox ash tests/test_runtime.sh`. Each group has its
+own fixture directory. The Python tests also check generated XML with an
+independent parser and reject ZIPs missing required installer files.
+The C test uses the host compiler and sanitizers, including a
 sweep of 50,048 split positions and small seek prefixes with 1–16 bytes
-left in the old frame in both byte orders. The Java test
+left in the old frame in both byte orders. Additional cases split padded
+16-bit and 14-bit headers and check payloads ending in zeros. The Java test
 uses simulated players, tasks and media sessions. These tests cannot establish receiver lock or confirm
 that a particular player resumes cleanly.
 

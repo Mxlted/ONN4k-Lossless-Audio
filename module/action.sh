@@ -3,6 +3,7 @@ MODDIR=$(cd "$(dirname "$0")" && pwd) || exit 1
 . "$MODDIR/common/compat.sh"
 . "$MODDIR/common/home.sh"
 . "$MODDIR/common/dtshd.sh"
+. "$MODDIR/common/mode.sh"
 
 yes_no() { if "$@"; then echo yes; else echo no; fi; }
 
@@ -60,7 +61,7 @@ echo "Launcher resolved: $(yes_no test -n "$launcher")"
 if [ -n "$launcher" ]; then
 	echo "Home without PiP:  $(yes_no test "$(foreground_package)" = "$launcher")"
 fi
-paused_output 1
+paused_output diagnose
 echo
 echo "Last log lines:"
 tail -n 8 "$LOG" 2>/dev/null | sed 's/data_base=0x[0-9a-fA-F]*/data_base=redacted/g'

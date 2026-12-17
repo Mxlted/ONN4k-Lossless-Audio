@@ -1,12 +1,12 @@
 #!/system/bin/sh
 MODDIR=$(cd "$(dirname "$0")" && pwd) || exit 1
 . "$MODDIR/common/compat.sh"
+. "$MODDIR/common/mode.sh"
 
 # Magisk can remove the module before Android has started. Capture everything
 # the worker needs in memory, including functions, before the files disappear.
 original=$(cat "$ORIGINAL_MODE" 2>/dev/null) || original=
-pending=0
-if refresh_pending; then pending=1; fi
+pending=$(refresh_state) || pending=
 [ "$STATE" = /data/adb/onn_lossless ] || exit 1
 rm -rf "$STATE" || exit 1
 

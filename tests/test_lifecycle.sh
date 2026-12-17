@@ -194,4 +194,10 @@ for original in 2 3; do
 	"$bb" sh "$mod/uninstall.sh"
 	grep -qx "$original" "$SIM/mode" || die "uninstall left temporary Automatic"
 done
+mkdir -p "$state"
+echo 2 > "$state/original_mode"
+echo 0:auto:100 > "$state/refresh.pending"
+echo 1 > "$SIM/mode"
+"$bb" sh "$mod/uninstall.sh"
+grep -qx 0 "$SIM/mode" || die "uninstall lost newer PCM selection"
 echo "Delayed uninstall, user modes and reinstall race passed"

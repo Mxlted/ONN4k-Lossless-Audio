@@ -126,7 +126,7 @@ if (command_name=recovery; echo no > "$SIM/standby"; verify_device) >/dev/null; 
 echo 1 > "$SIM/mode"
 (verify_device) > "$SIM/report" || exit 12
 grep -q 'Automatic selected' "$SIM/report" || exit 13
-for phase in 3 3:auto 3:auto:120; do
+for phase in 3 3:auto 3:auto:120 0:auto:120 4:3:120 2; do
 	echo "$phase" > "$STATE/refresh.pending"
 	if (verify_device) > "$SIM/report"; then exit 16; fi
 	grep -q 'Unfinished Passthrough refresh' "$SIM/report" || exit 17

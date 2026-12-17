@@ -11,7 +11,7 @@ INSTALLER = 'META-INF/com/google/android/update-binary'
 TEXT = (
     INSTALLER, 'META-INF/com/google/android/updater-script', 'module.prop',
     'service.sh', 'customize.sh', 'uninstall.sh', 'action.sh',
-    'common/compat.sh', 'common/apply.sh', 'common/dtshd.sh',
+    'common/compat.sh', 'common/mode.sh', 'common/apply.sh', 'common/dtshd.sh',
     'common/policy.awk', 'common/home.sh', 'common/paused.awk', 'common/watch.sh',
 )
 HALS = {'hal/audio.primary.amlogic.patched.so': 'HAL_PATCHED_CA',
@@ -58,6 +58,33 @@ def payload(root=ROOT):
     return entries, version
 
 
+def validate_archive(archive):
+    """Check the install contract independently of TEXT, BINARY and payload()."""
+    installer = 'META-INF/com/google/android/update-binary'
+    required = {
+        installer, 'META-INF/com/google/android/updater-script', 'module.prop',
+        'customize.sh', 'service.sh', 'action.sh', 'uninstall.sh',
+        'common/apply.sh', 'common/compat.sh', 'common/dtshd.sh', 'common/mode.sh',
+        'common/watch.sh', 'common/home.sh', 'common/paused.awk', 'common/policy.awk',
+        'common/PausedTrack.jar', 'kernel/t9015rate.ko', 'hal/libHwAudio_dtshd.so',
+        'hal/audio.primary.amlogic.patched.so', 'hal/audio.primary.amlogic.patched.us.so',
+        'system/product/overlay/OnnTrueHDSettingsOverlay.apk',
+    }
+    names = archive.namelist()
+    missing = required.difference(names)
+    if missing:
+        raise ValueError(f'Missing required ZIP entries: {sorted(missing)}')
+    if len(set(names)) != len(names):
+        raise ValueError('Duplicate ZIP entries')
+    for item in archive.infolist():
+        name = item.filename
+        mode = 0o100755 if name == installer or name.endswith('.sh') else 0o100644
+        if item.create_system != 3 or item.external_attr >> 16 != mode:
+            raise ValueError(f'Bad mode: {name}')
+        if item.file_size == 0:
+            raise ValueError(f'Empty ZIP entry: {name}')
+
+
 def build(root=ROOT):
     entries, version = payload(root)
     output = root / f'onn-lossless-passthrough-{version}.zip'
@@ -70,6 +97,8 @@ def build(root=ROOT):
                 mode = 0o755 if name == INSTALLER or name.endswith('.sh') else 0o644
                 info.external_attr = (0o100000 | mode) << 16
                 archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+        with zipfile.ZipFile(staged) as archive:
+            validate_archive(archive)
         staged.replace(output)
     return output
 

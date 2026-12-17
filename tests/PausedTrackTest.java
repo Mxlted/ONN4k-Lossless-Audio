@@ -3,6 +3,7 @@ import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 public class PausedTrackTest {
     private static final String SOURCE = "org.example.player";
@@ -57,13 +58,14 @@ public class PausedTrackTest {
         public void stop() { stops++; }
     }
 
-    private final Player[] players;
+    private Player[] players;
+    private Set<String> mixers = Set.of();
     PausedTrackTest(Player... players) { this.players = players; }
     public List<Player> getActivePlaybackConfigurations() { return Arrays.asList(players); }
 
     static long decide(PausedTrackTest audio, Task task, List<Session> sessions,
                        int pid, int session, long now, long retry) throws Exception {
-        return PausedTrack.requestHandoff(audio, task, sessions, SOURCE, 10117, pid, session, now, retry);
+        return PausedTrack.requestHandoff(audio, task, sessions, SOURCE, 10117, pid, session, now, retry, audio.mixers);
     }
 
     static void handoff(boolean eligible, PausedTrackTest audio, Task task, Session... sessions)
@@ -105,12 +107,19 @@ public class PausedTrackTest {
             if (decide(audio, task, List.of(s), 42, 73, 20000, 0) != 0
                     || s.stops != 0 || !s.seeks.isEmpty()) throw new AssertionError(problem);
         }
-        for (String change : List.of("return", "playing", "skip", "PiP")) {
+        for (String change : List.of("return", "playing", "skip", "PiP", "resumed track", "same UID")) {
             Session s = new Session();
             s.afterSeek = () -> {
                 switch (change) {
                     case "return": task.pkg = s.pkg; break;
                     case "playing": s.state = 3; break;
+                    case "resumed track": track.state = 2; break;
+                    case "same UID":
+                        Player resumed = new Player();
+                        resumed.pid = 99;
+                        resumed.state = 2;
+                        audio.players = new Player[]{resumed};
+                        break;
                     case "skip": s.position += 9000; break;
                     case "PiP": task.mode = 2; break;
                 }
@@ -119,7 +128,26 @@ public class PausedTrackTest {
                     || s.stops != 0 || !s.seeks.equals(List.of(83000L))) throw new AssertionError(change);
             task.mode = 1;
             task.pkg = "other.app";
+            track.state = 3;
+            audio.players = new Player[]{track};
         }
+        for (String change : List.of("release", "idle", "other UID")) {
+            audio.mixers = change.equals("other UID") ? Set.of("77:73") : Set.of();
+            Session s = new Session();
+            s.afterSeek = () -> {
+                Player replacement = new Player();
+                replacement.state = 1;
+                if (change.equals("other UID")) {
+                    replacement.pid = 77;
+                    replacement.uid = 10118;
+                    replacement.state = 2;
+                }
+                audio.players = change.equals("release") ? new Player[0] : new Player[]{replacement};
+            };
+            handoff(true, audio, task, s);
+            audio.players = new Player[]{track};
+        }
+        audio.mixers = Set.of();
         Session nearStart = new Session();
         nearStart.position = 1250;
         if (decide(audio, task, List.of(nearStart), 42, 73, 14000, 0) != 9000
@@ -173,6 +201,7 @@ public class PausedTrackTest {
         next.state = 3;
         Task task = new Task();
         PausedTrackTest audio = new PausedTrackTest(playing, paused);
+        audio.mixers = Set.of("43:74");
         handoff(true, audio, task, next, source);
         if (decide(audio, task, List.of(next), 42, 73, 14000, 0) != 0 ||
                 next.stops != 0 || !next.seeks.isEmpty())
@@ -249,13 +278,14 @@ public class PausedTrackTest {
             other.pid++;
             other.state = 2;
             PausedTrackTest audio = new PausedTrackTest(paused, other);
+            audio.mixers = Set.of("43:73");
             Session controller = new Session();
             controller.pkg = pkg;
-            if (PausedTrack.requestHandoff(audio, task, List.of(controller), pkg, 10117, 42, 73, 14000, 0)
+            if (PausedTrack.requestHandoff(audio, task, List.of(controller), pkg, 10117, 42, 73, 14000, 0, audio.mixers)
                     != 9000 || !controller.seeks.equals(List.of(83000L, 85000L)))
                 throw new AssertionError("Seek should depend on capabilities");
-            if (PausedTrack.requestHandoff(audio, task, List.of(), pkg, 10117, 42, 73, 14000, 0)
-                    != 0 || PausedTrack.requestHandoff(audio, task, List.of(), pkg, 10117, 42, 73, 14000, 9000)
+            if (PausedTrack.requestHandoff(audio, task, List.of(), pkg, 10117, 42, 73, 14000, 0, audio.mixers)
+                    != 0 || PausedTrack.requestHandoff(audio, task, List.of(), pkg, 10117, 42, 73, 14000, 9000, audio.mixers)
                     != -1) throw new AssertionError("Unexpected absent controller behavior");
             for (String scenario : List.of("success", "short", "throw", "init", "return", "PiP", "resume",
                                             "owner", "type", "session", "same player", "stopped")) {
@@ -282,7 +312,7 @@ public class PausedTrackTest {
                 }
                 boolean result = false;
                 try {
-                    result = PausedTrack.writeSilence(silence, audio, task, pkg, 10117, 42, 73, false);
+                    result = PausedTrack.writeSilence(silence, audio, task, pkg, 10117, 42, 73, false, audio.mixers);
                     if (silence.fail) throw new AssertionError("Expected write failure");
                 } catch (java.lang.reflect.InvocationTargetException e) {
                     if (!silence.fail) throw e;
@@ -297,10 +327,73 @@ public class PausedTrackTest {
         System.out.println("Player-independent seek, missing session, silent PCM and cleanup passed");
     }
 
+    static void checkLatePlayback() throws Exception {
+        for (String invalid : List.of("", "42", "0:1", "1:0", "50:81,", "50:81 ignored", "~0:1",
+                                      "~~50:81", "1".repeat(1025))) {
+            try {
+                PausedTrack.readMixers(new BufferedReader(new StringReader(invalid)));
+                throw new AssertionError("Accepted invalid mixer input");
+            } catch (java.io.IOException expected) {
+                // A missing second line cannot authorize playback.
+            }
+        }
+        if (!PausedTrack.readMixers(new BufferedReader(new StringReader("\n"))).isEmpty())
+            throw new AssertionError("Unexpected mixer client");
+        Player paused = new Player(), destination = new Player();
+        destination.pid = 50;
+        destination.session = 81;
+        destination.uid++;
+        destination.state = 2;
+        PausedTrackTest audio = new PausedTrackTest(paused, destination);
+        Task task = new Task();
+        Session source = new Session();
+        for (String allowed : List.of("", "50:810", "150:81", "50:82,51:81")) {
+            audio.mixers = PausedTrack.readMixers(new BufferedReader(new StringReader(allowed + "\n")));
+            for (long retry : new long[]{0, 9000}) {
+                if (decide(audio, task, List.of(source), 42, 73, 14000, retry) != PausedTrack.NEW_PLAYBACK
+                        || !source.seeks.isEmpty())
+                    throw new AssertionError("Unconfirmed destination admitted");
+                Silence silence = new Silence();
+                if (PausedTrack.writeSilence(silence, audio, task, SOURCE, 10117, 42, 73, retry > 0, audio.mixers)
+                        || silence.plays != 0 || silence.written != 0 || silence.releases != 1)
+                    throw new AssertionError("PCM interrupted new playback");
+            }
+            if (decide(audio, task, List.of(), 42, 73, 14000, 0) != PausedTrack.NEW_PLAYBACK)
+                throw new AssertionError("Missing controller bypassed new playback veto");
+        }
+        audio.mixers = PausedTrack.readMixers(new BufferedReader(new StringReader("142:337,50:81\n")));
+        handoff(true, audio, task, source);
+        audio.mixers = PausedTrack.readMixers(new BufferedReader(new StringReader("142:337,~50:81\n")));
+        handoff(true, audio, task, source);
+        if (decide(audio, task, List.of(), 42, 73, 14000, 0) != 0
+                || !PausedTrack.writeSilence(new Silence(), audio, task, SOURCE, 10117, 42, 73, false, audio.mixers))
+            throw new AssertionError("An empty AudioTrack blocked PCM recovery");
+        destination.type = 2;
+        if (decide(audio, task, List.of(), 42, 73, 14000, 0) != PausedTrack.NEW_PLAYBACK)
+            throw new AssertionError("An unrelated player inherited an empty AudioTrack");
+        destination.type = 1;
+        audio.players = new Player[]{paused, destination, destination};
+        if (decide(audio, task, List.of(), 42, 73, 14000, 0) != PausedTrack.NEW_PLAYBACK)
+            throw new AssertionError("A second start reused the same empty track");
+        audio.players = new Player[]{paused, destination};
+        destination.uid = paused.uid;
+        handoff(false, audio, task, source);
+        destination.uid++;
+        destination.state = 1;
+        audio.mixers = Set.of();
+        source.seeks.clear();
+        source.afterSeek = () -> destination.state = 2;
+        if (decide(audio, task, List.of(source), 42, 73, 14000, 0) != -1
+                || !source.seeks.equals(List.of(83000L)))
+            throw new AssertionError("Return seek raced new playback");
+        System.out.println("Late destination veto, confirmed mixer identities and post-seek PCM guard passed");
+    }
+
     public static void main(String[] args) throws Exception {
         checkSessions();
         checkSeekRecovery();
         checkCandidate();
         checkIndependentPcm();
+        checkLatePlayback();
     }
 }

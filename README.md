@@ -1,8 +1,8 @@
 # onn 4K Pro — Full Lossless Audio Passthrough
 
-### [Download onn-lossless-passthrough-v2.4.1.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.1/onn-lossless-passthrough-v2.4.1.zip)
+### [Download onn-lossless-passthrough-v2.4.2.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.2/onn-lossless-passthrough-v2.4.2.zip)
 
-[Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4.1) · [Setup and troubleshooting](docs/playback-and-recovery.md)
+[Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4.2) · [Setup and troubleshooting](docs/playback-and-recovery.md)
 
 **Switch between two passthrough players without losing Atmos.** Press
 **Home** during playback, start a title in the other app, then return to
@@ -11,8 +11,12 @@ the first player and press **Play**. On the US onn 4K Pro we verified
 The module also handles stereo apps such as SmartTube and checks direct
 app switches. Recovery uses the paused track and player controls in any app.
 
-Use Stremio’s ExoPlayer when available. **Stremio’s VLC player can still leave HDMI
-locked or return with a black screen.** If that happens, back out and reopen
+**v2.4.2 restores stereo after leaving Plex even if VLC left an empty
+track in the background.** Android can report that track as playing.
+The listener now checks whether it ever received audio.
+
+Stremio’s built-in VLC player can still hold its own bitstream open or return
+with a black screen. Use ExoPlayer when available, or back out and reopen
 the title. See [how recovery works](docs/playback-and-recovery.md#audio-after-pressing-home).
 
 This fork builds on [kushmint’s v2.3](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/tag/v2.3),
@@ -90,7 +94,7 @@ If you have the older **TrueHD/Atmos Passthrough** module installed, disable it
 and reboot first. Existing **Lossless Audio Passthrough** installs update in place.
 
 1. Make sure your onn 4K Pro is rooted with Magisk. See the [upstream root guide](https://github.com/kushmint/onn-4k-pro-2026-unlock-root).
-2. Flash [onn-lossless-passthrough-v2.4.1.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.1/onn-lossless-passthrough-v2.4.1.zip) in Magisk and reboot.
+2. Flash [onn-lossless-passthrough-v2.4.2.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.2/onn-lossless-passthrough-v2.4.2.zip) in Magisk and reboot.
 3. Allow about a minute for the audio services to restart. Audio cuts out briefly.
 4. Fresh installs select **Passthrough**. Upgrades keep your output mode.
    Use **Action** in Magisk to check or change it.
@@ -229,6 +233,16 @@ The module also enables hidden audio options that onn left in the firmware:
 
 ## Changelog
 
+### v2.4.2
+- Restore stereo after leaving a Dolby or DTS player even when Android
+  still lists an empty VLC track as playing. Magisk version code 24.
+- Recheck the output mode and active players before a recovery seek or
+  silent PCM playback. A new bitstream takes priority.
+- Handle more DTS frame boundaries after seeking and when a header
+  arrives in separate buffers.
+- Keep newer sound mode selections when a delayed audio service request
+  completes. Cancel startup cleanly if Magisk disables the module.
+
 ### v2.4.1
 - Fix a paused player reclaiming HDMI and causing the other player to
   lose passthrough or fall back to PCM. Magisk version code 20.
@@ -285,6 +299,7 @@ see [how to disable this module over ADB](docs/playback-and-recovery.md#removing
 
 - `module/` — the Magisk module
 - `module/hal/` — the patched audio HALs (Canadian and US) and the replacement DTS decoder
+- `module/common/mode.sh` — output selection and recovery after delayed DroidAudio writes
 - `module/common/dtshd.sh` — boot-time patching/mounting of the DTS-HD pieces
 - `patch_hal.py`, `patch_hal_us.py` — reproduce the patched HALs from the stock binaries
 - `src/dtshd/` — replacement DTS decoder source, wrapper patcher, and reverse-engineering notes

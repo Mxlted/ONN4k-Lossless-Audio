@@ -1,6 +1,7 @@
 # Sourced by service.sh after boot. Prepare everything before changing live audio.
 HELPER=$MODDIR/kernel/t9015rate.ko
 . "$MODDIR/common/dtshd.sh"
+. "$MODDIR/common/mode.sh"
 
 # Bind only the finished inode. A failed copy, label or rename must never
 # expose a partially written file, including on a second service invocation.
@@ -218,68 +219,6 @@ restore_prop() {
 	[ "$(getprop "$1")" = "$2" ]
 }
 
-# Allow a queued vendor write to catch up. During rollback, our own
-# earlier request cannot count as an independent user preference.
-confirm_selection() {
-	local desired=$1 previous=$2 i=0
-	CONFIRMED_MODE=
-	while [ "$i" -lt 6 ]; do
-		if CONFIRMED_MODE=$(digital_mode_get); then
-			[ "$CONFIRMED_MODE" != "$desired" ] || return 0
-			[ "$CONFIRMED_MODE" = "$previous" ] || [ "$CONFIRMED_MODE" = "${3:-}" ] || return 0
-		fi
-		i=$((i+1))
-		if [ "$i" -lt 6 ]; then sleep 1; fi
-	done
-	return 1
-}
-
-# The user switched to a third mode while our first write was still in
-# flight. If it lands late, put back the most recent independent choice.
-settle_preference() {
-	local current i=0
-	while [ "$i" -lt 12 ]; do
-		sleep 1
-		same_processes || return 1
-		current=$(digital_mode_get) || return 1
-		if [ "$current" = "$REQUESTED_MODE" ]; then
-			MODE_OUTSTANDING=0
-			request_mode "$OLD_MODE" || log "User mode restore unconfirmed"
-			confirm_selection "$OLD_MODE" "$current"
-			return $?
-		fi
-		OLD_MODE=$current CONFIRMED_MODE=$current
-		i=$((i+1))
-	done
-	return 0
-}
-
-rollback_selection() {
-	local current i=0
-	# An intermediate Auto after restarting DroidAudio is not proof that
-	# a queued write has run. Wait for the exact request before undoing it.
-	while [ "$i" -lt 12 ]; do
-		if current=$(digital_mode_get); then
-			if [ "$MODE_OUTSTANDING" = 0 ] || [ "$current" = "$REQUESTED_MODE" ]; then break; fi
-			case "$current" in 0|2|4) OLD_MODE=$current ;; esac
-		fi
-		sleep 1
-		i=$((i+1))
-	done
-	if [ "$i" = 12 ]; then
-		log "Cannot confirm that the original mode request settled"
-		return 1
-	fi
-	[ "$current" != "$OLD_MODE" ] || return 0
-	# PCM, Manual or Always selected during rollback belong to the user.
-	case "$current" in 0|2|4) [ "$current" = "$REQUESTED_MODE" ] || return 0 ;; esac
-	request_mode "$OLD_MODE" || log "Rollback mode request unconfirmed"
-	confirm_selection "$OLD_MODE" "$current" "$REQUESTED_MODE" || return 1
-	sleep 1
-	current=$(digital_mode_get) || return 1
-	[ "$current" = "$CONFIRMED_MODE" ] || [ "$current" = "$OLD_MODE" ]
-}
-
 rollback() {
 	local pair src target service errors=0
 	log "rolling back"
@@ -336,7 +275,7 @@ rollback() {
 		fi
 	done
 	[ "$errors" = 0 ] || return 1
-	start_audio && rollback_selection && rm -f "$STATE/refresh.pending"
+	start_audio && rollback_selection && rm -f "$STATE/refresh.pending" "$STATE/active_layout"
 }
 
 fail() {
@@ -366,10 +305,10 @@ fail() {
 }
 
 restore_inactive_mode() {
-	local saved i=0 interrupted_refresh=0
+	local saved i=0 interrupted_refresh
 	[ -r "$ORIGINAL_MODE" ] || return 0
 	saved=$(cat "$ORIGINAL_MODE")
-	if refresh_pending; then interrupted_refresh=1; fi
+	interrupted_refresh=$(refresh_state) || interrupted_refresh=
 	while [ "$i" -lt 10 ]; do
 		if restore_mode "$saved" "$interrupted_refresh"; then
 			rm -f "$STATE/refresh.pending"
@@ -379,6 +318,40 @@ restore_inactive_mode() {
 		i=$((i+1))
 	done
 	log "Could not restore the pre-module output mode"
+}
+
+# Roll back only after a stop request. Cancellation must allow a fresh attempt.
+cancel_apply() {
+	ATTEMPT_KEY=
+	if [ -n "$STOP_REQUESTS" ]; then fail "$1"; fi
+	trap '' HUP INT TERM
+	log "$1"
+	if [ "$ARMED" = 1 ]; then
+		[ "$SAVED_NOW" = 0 ] || rm -f "$ORIGINAL_MODE"
+		rm -f "$PENDING"
+	fi
+	exit 1
+}
+
+require_enabled() {
+	module_enabled || cancel_apply "Apply cancelled by Magisk"
+}
+
+arm_apply() {
+	local boot=$1
+	require_enabled
+	write_marker "$PENDING" "$boot" || fail "could not arm boot guard"
+	ARMED=1
+	trap 'fail "apply interrupted"' HUP INT TERM
+	if [ ! -f "$ORIGINAL_MODE" ]; then
+		write_marker "$ORIGINAL_MODE" "$OLD_MODE" || fail "could not save original sound mode"
+		SAVED_NOW=1
+	fi
+	sync || cancel_apply "Could not persist boot guard"
+
+	require_enabled
+	droidaudio_running || fail "DroidAudio disappeared before apply"
+	require_enabled
 }
 
 apply_main() {
@@ -432,17 +405,19 @@ apply_main() {
 
 	local i=0
 	until compat_runtime && audio_ready; do
+		require_enabled
 		[ "$i" -lt 30 ] || fail "${COMPAT_REASON:-AudioFlinger not ready}"
 		sleep 2
 		i=$((i+1))
 	done
+	require_enabled
 	droidaudio_running || fail "cannot observe init.svc.droidaudio"
 	initial=$(digital_mode_get) || fail "cannot read original DroidAudio mode"
 	OLD_MODE=$initial
-	if refresh_pending; then
-		# A previous refresh may have been cut short by a reboot. Treat
-		# only its temporary Auto as Passthrough, including on rollback.
-		if [ "$initial" = 1 ]; then OLD_MODE=3; fi
+	local pending
+	if pending=$(refresh_state); then
+		# A reboot can interrupt a refresh after a newer user choice.
+		OLD_MODE=$(refresh_preference "$pending" "$initial") || OLD_MODE=$initial
 		configured=1
 	fi
 	[ "$configured" = 0 ] || desired=$OLD_MODE
@@ -452,24 +427,15 @@ apply_main() {
 	if ! helper_loaded; then
 		base=$(t9015_data_base) || fail "cannot read codec data section"
 	fi
-	write_marker "$PENDING" "$boot" || fail "could not arm boot guard"
-	ARMED=1
-	trap 'fail "apply interrupted"' HUP INT TERM
-	if [ ! -f "$ORIGINAL_MODE" ]; then
-		write_marker "$ORIGINAL_MODE" "$OLD_MODE" || fail "could not save original sound mode"
-		SAVED_NOW=1
-	fi
-	sync
-
-	# Prove we can control DroidAudio before loading the helper or stopping
-	# either working audio service. A Binder reply alone is insufficient.
-	droidaudio_running || fail "DroidAudio disappeared before apply"
+	arm_apply "$boot"
 	stop_for_apply droidaudio || fail "could not stop DroidAudio"
+	require_enabled
 	old_pid=$(service_pid vendor.audio-hal) || old_pid=
 	stop_for_apply audioserver || fail "could not stop audioserver"
 	stop_for_apply vendor.audio-hal || fail "could not stop audio HAL"
 	sleep 1
 	confirm_stopped "before switch" || fail "audio services restarted before switch"
+	require_enabled
 	AUDIO_TOUCHED=1
 	if [ -n "$base" ]; then
 		LOADED=1
@@ -478,6 +444,7 @@ apply_main() {
 			fail "kernel helper refused to load"
 		fi
 	fi
+	require_enabled
 	# Keep the HAL from loading one half of the DTS pair during the switch.
 	bind_owned "$GEN_HAL" "$AUDIO_HAL" || fail "HAL mount failed"
 	if [ "$need_policy" = 1 ]; then
@@ -490,6 +457,7 @@ apply_main() {
 		bind_owned "$GEN_AMLADECS" "$AMLADECS" || fail "DTS-HD wrapper mount failed"
 		bind_owned "$GEN_DTS_LIB" "$DTS_LIB" || fail "DTS-HD decoder mount failed"
 	fi
+	require_enabled
 	PROPS_TOUCHED=1
 	if ! resetprop "$TRUEHD_PROP" true || ! resetprop "$FORCEDDP_PROP" false ||
 	   [ "$(getprop "$TRUEHD_PROP")" != true ] || [ "$(getprop "$FORCEDDP_PROP")" != false ]; then
@@ -503,6 +471,7 @@ apply_main() {
 			fail "audio layout changed after early HAL restart"
 	fi
 	start_audio "$old_pid" "$EARLY_HAL" || fail "audio service restart failed"
+	require_enabled
 	# Keep the original readiness PIDs through the mode write and final
 	# checks. A replacement HAL may reset the mode between any two reads.
 	local restarts=0 stable
@@ -553,9 +522,9 @@ apply_main() {
 	fi
 	if [ "$desired" = 3 ]; then actual=$(hal_mode); fi
 	same_processes || fail "audio services changed before commit"
-	# Only the supervisor starts automatic refreshes, after apply commits.
 	write_marker "$STATE/active_layout" "$need_policy $need_config $hd" || fail "cannot save audio mount layout"
 	rm -f "$STATE/refresh.pending" || fail "cannot clear completed refresh"
+	require_enabled
 	rm -f "$FAILED_BUILD" "$PENDING" || fail "could not clear boot guard"
 	ARMED=0
 	trap - HUP INT TERM

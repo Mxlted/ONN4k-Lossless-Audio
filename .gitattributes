@@ -3,7 +3,10 @@
 src/dtshd/*.c text eol=lf
 src/dtshd/*.h text eol=lf
 tests/*.c text eol=lf
+tests/dtshd/*.h text eol=lf
+tests/runtime/*.xml text eol=lf
 build-zip.py text eol=lf
+.cursor/skills/verify-onn4k/verify.py text eol=lf
 module/module.prop text eol=lf
 module/META-INF/** text eol=lf
 *.so binary

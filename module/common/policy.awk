@@ -24,16 +24,17 @@ function add(fmt,    rate, name) {
 # A paused offload client can reopen its output when Android evicts it,
 # evicting the new player's track in turn. Keep a second slot available
 # for the handoff, but allow only one active stream on this port.
-function port_limit(attr, value,    token, pattern, rest) {
+function port_limit(tag, attr, value,    token, pattern, rest) {
     token = attr "=\"" value "\""
     pattern = "[ \t]" attr "[ \t]*=[ \t]*\"[0-9]+\""
-    if (index($0, attr)) {
-        if (!match($0, pattern)) exit 1
-        rest = substr($0, RSTART + RLENGTH)
+    if (index(tag, attr)) {
+        if (!match(tag, pattern)) exit 1
+        rest = substr(tag, RSTART + RLENGTH)
         if (index(rest, attr)) exit 1
-        if (verify && substr($0, RSTART + 1, RLENGTH - 1) != token) failed = 1
-        if (!verify) sub(pattern, " " token)
-    } else if (verify || !sub(/>/, " " token ">")) failed = 1
+        if (verify && substr(tag, RSTART + 1, RLENGTH - 1) != token) failed = 1
+        if (!verify) sub(pattern, " " token, tag)
+    } else if (verify || !sub(/>/, " " token ">", tag)) failed = 1
+    return tag
 }
 
 # Media3 checks MKV A_DTS against plain DTS on each mix port. Read one
@@ -65,7 +66,7 @@ function finish() {
     # Amlogic may wrap flags and role attributes on a second line.
     if (!comment && $0 ~ /^[ \t]*<(devicePort|mixPort)([ \t]|$)/) {
         while ($0 !~ />/) {
-            if ((getline more) <= 0 || more ~ /</) exit 1
+            if ((getline more) <= 0 || more ~ /^[^>]*</) exit 1
             sub(/^[ \t]*/, "", more)
             $0 = $0 " " more
         }
@@ -98,8 +99,13 @@ function finish() {
             if (done[section] || line ~ /HW_AV_SYNC/ || line ~ />.*</ || line !~ />/) exit 1
             if (section == "compress" || section == "direct") {
                 if (line !~ /^[ \t]*<mixPort[ \t]/ || line ~ /\/>/ || line !~ />[ \t\r]*$/) exit 1
-                port_limit("maxOpenCount", 2)
-                port_limit("maxActiveCount", 1)
+                # Edit the opening tag only. Leave trailing comments untouched.
+                boundary = index($0, ">")
+                tag = substr($0, 1, boundary)
+                if (tag !~ /^[ \t]*<mixPort([ \t]+[A-Za-z_:][-A-Za-z_:.0-9]*[ \t]*=[ \t]*("[^"<>]*"|'[^'"<>]*'))+[ \t]*>$/) exit 1
+                tag = port_limit(tag, "maxOpenCount", 2)
+                tag = port_limit(tag, "maxActiveCount", 1)
+                $0 = tag substr($0, boundary + 1)
             }
             if (line ~ /\/>/) {
                 if (verify || section != "hdmi" || !sub(/\/>[ \t]*$/, ">")) exit 1

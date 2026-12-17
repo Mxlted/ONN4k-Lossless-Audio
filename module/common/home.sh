@@ -7,10 +7,16 @@ home_package() {
 		"$BB" awk -F/ '/^[A-Za-z0-9_.]+\// {print $1; exit}'
 }
 
+# A failed dumpsys can still print plausible rows. Pass its failure to
+# the parser even on shells where a pipeline returns only awk's status.
+home_dump() {
+	"$SYS/dumpsys" -t "$@" 2>/dev/null || printf '\nDUMP FAILED\n'
+}
+
 foreground_package() {
 	# shellcheck disable=SC2016 # $0 is the full awk input record
-	"$SYS/dumpsys" -t 3 activity activities 2>/dev/null | "$BB" awk '
-		/mode=pinned|mWindowingMode=pinned|mInPip=true|DUMP.*TIMEOUT/ { bad = 1 }
+	home_dump 3 activity activities | "$BB" awk '
+		/mode=pinned|mWindowingMode=pinned|mInPip=true|DUMP.*TIMEOUT|^DUMP FAILED$/ { bad = 1 }
 		/topResumedActivity=ActivityRecord/ {
 			n++
 			if (match($0, / u0 [A-Za-z0-9_.]+\//))
@@ -28,12 +34,14 @@ away_from_player() {
 paused_output() {
 	local config=${HDMI_CONFIG:-/sys/class/amhdmitx/amhdmitx0/hdmitx_basic_config}
 	{
+		# Pass check_home's first snapshot privately to the final comparison.
+		if [ "${3:-}" = handoff ]; then printf '%s\n' "${switch_probe:-}"; fi
 		# Narrow the driver report to its input selector. Never log the raw dump.
 		if [ -r "$config" ]; then
 			"$BB" sed -n '/^audio source: /p' "$config" 2>/dev/null
 		fi
-		"$SYS/dumpsys" -t 4 media.audio_flinger 2>/dev/null
-	} | "$BB" awk -v report="${1:-0}" -v allow_pcm="${2:-0}" -v candidates="${3:-0}" -f "$MODDIR/common/paused.awk"
+		home_dump 4 media.audio_flinger
+	} | "$BB" awk -v report="${1:-single}" -v allow_pcm="${2:-0}" -v candidates="${3:-0}" -f "$MODDIR/common/paused.awk"
 }
 
 client_package() {
@@ -46,13 +54,13 @@ client_package() {
 # guess between two tracks in the same app or an unidentified client.
 paused_for_client() {
 	local snapshot row owner selected=""
-	snapshot=$(paused_output "$1" 1 1)
+	snapshot=$(paused_output "$1" 1 "${3:-1}")
 	case "$snapshot" in
 	"playing "*)
 		if [ "$(client_package "${snapshot#playing }")" = "$2" ]; then
-			echo "Skipped (active output)"
+			echo busy
 		else
-			echo "Skipped (active HDMI bitstream)"
+			echo destination
 		fi
 		return 0 ;;
 	[0-9]*' '*) ;;
@@ -60,21 +68,91 @@ paused_for_client() {
 	esac
 	while IFS= read -r row; do
 		owner=$(client_package "${row%% *}") || owner=
-		[ -n "$owner" ] || { echo "Skipped (unknown client)"; return 0; }
+		[ -n "$owner" ] || { echo unknown; return 0; }
 		[ "$owner" = "$2" ] || continue
-		[ -z "$selected" ] || { echo "Skipped (multiple paused HDMI tracks)"; return 0; }
+		[ -z "$selected" ] || { echo multiple; return 0; }
 		selected=$row
 	done <<EOF
 $snapshot
 EOF
-	printf '%s\n' "${selected:-Skipped (different client)}"
+	printf '%s\n' "${selected:-different}"
+}
+
+# Keep the parser protocol independent of diagnostic wording. Numeric rows
+# are PID, session, port and (when present) the playback head. Never log them.
+home_reason() {
+	case "$1" in
+	busy) echo "Skipped (active output)" ;;
+	destination) echo "Skipped (active HDMI bitstream)" ;;
+	unknown) echo "Skipped (unknown client)" ;;
+	multiple) echo "Skipped (multiple paused HDMI tracks)" ;;
+	different) echo "Skipped (different client)" ;;
+	missing) echo "No paused HDMI track" ;;
+	pcm) echo "HDMI already reports PCM" ;;
+	active_bitstream) echo "Another HDMI bitstream is active" ;;
+	released) echo "Silent track, HDMI reports PCM" ;;
+	encoded) echo "Silent track, HDMI still reports a bitstream" ;;
+	unconfirmed) echo "PCM requested, release unconfirmed" ;;
+	[0-9]*) echo "Skipped (track changed)" ;;
+	*) echo "AudioFlinger unavailable" ;;
+	esac
+}
+
+passthrough_selected() {
+	local mode
+	if ! mode=$(digital_mode_get); then
+		result="Skipped (mode unavailable)"
+		return 1
+	fi
+	if [ "$mode" != 3 ]; then
+		result="Skipped (Passthrough not selected)"
+		return 1
+	fi
+}
+
+# The HAL can still report BYPASS after the user selects PCM. Read the
+# actual selection again after the last, potentially slow, audio dump.
+send_handoff() {
+	local previous=$1 track=$2 pause=${3:-} stage=initial current session result
+	[ -z "$pause" ] || stage=retry
+	current=$(paused_for_client "$stage" "$previous" handoff)
+	case "$current" in
+	"$track|"*) ;;
+	*) home_result "$(home_reason "$current")"; return 0 ;;
+	esac
+	passthrough_selected || { home_result "$result"; return 0; }
+	if ! module_enabled || ! helper_loaded || [ -e "$STATE/disable_home_recovery" ]; then
+		home_result "Skipped (recovery unavailable)"
+		return 0
+	fi
+	session=${track#* }
+	printf '%s %s %s%s\n%s\n' "${track%% *}" "${session%% *}" "$previous" "${pause:+ $pause}" "${current#*|}"
 }
 
 recover_paused_track() {
-	# The private pipe carries the client identity only after the checks.
-	# Include the bounded wait for a late pause in the helper lifetime.
 	CLASSPATH="$MODDIR/common/PausedTrack.jar" "$BB" timeout 16 \
 		"$SYS/app_process" /system/bin PausedTrack --handoff 2>> "$LOG"
+}
+
+# Warm the VM only during the final snapshot and readback. Initial and
+# post-seek requests share the same checks and private pipe.
+dispatch_handoff() {
+	local previous=$1 track=$2 reply rc=0 result
+	passthrough_selected || { home_result "$result"; return 1; }
+	if ! module_running || [ -e "$STATE/disable_home_recovery" ]; then
+		home_result "Skipped (recovery unavailable)"
+		return 1
+	fi
+	if ! away_from_player "$previous" || [ "$(client_package "${track%% *}")" != "$previous" ]; then
+		home_result "Skipped (client or foreground changed)"
+		return 1
+	fi
+	reply=$(send_handoff "$@" | recover_paused_track) || rc=$?
+	case "$rc" in
+	3) return 1 ;; # The shell already recorded the veto.
+	4) home_result "Skipped (new playback)"; return 1 ;;
+	esac
+	printf '%s:%s\n' "$rc" "$reply"
 }
 
 check_seek_result() {
@@ -85,23 +163,21 @@ check_seek_result() {
 	# pause if two further observations confirm HDMI is still encoded.
 	while :; do
 		sleep 2
-		after=$(paused_for_client 4 "$previous")
+		after=$(paused_for_client retry "$previous")
 		case "$after" in
-		PCM) result="Seek requested, HDMI reports PCM"; return 0 ;;
+		pcm) result="Seek requested, HDMI reports PCM"; return 0 ;;
 		"$pid $session "*) ;;
 		*) return 0 ;;
 		esac
 		[ -z "$first" ] || break
 		first=$after
 	done
-	[ "$first" = "$after" ] && [ "$(digital_mode_get)" = 3 ] && module_running &&
-		[ ! -e "$STATE/disable_home_recovery" ] && away_from_player "$previous" &&
-		[ "$(client_package "$pid")" = "$previous" ] || return 0
-	if reply=$(printf '%s %s %s %s\n' "$pid" "$session" "$previous" "$pause" | recover_paused_track) &&
-		[ "$reply" = pcm ]; then
+	[ "$first" = "$after" ] || return 0
+	reply=$(dispatch_handoff "$previous" "$first" "$pause") || return 1
+	if [ "$reply" = 0:pcm ]; then
 		sleep 1
-		after=$(paused_output 3)
-		result="Seek fallback: ${after:-PCM requested, release unconfirmed}"
+		after=$(paused_output result)
+		result="Seek fallback: $(home_reason "${after:-unconfirmed}")"
 	else
 		result="Seek requested, fallback cancelled or unavailable"
 	fi
@@ -136,7 +212,7 @@ record_home_attempt() {
 }
 
 check_home_candidate() {
-	local previous=$1 first="" sample pid session key checks=0 quiet=0 delay limit=7
+	local previous=$1 first="" sample key checks=0 quiet=0 delay limit=7 result
 	while [ "$checks" -lt "$limit" ]; do
 		[ ! -e "$STATE/disable_home_recovery" ] || return 0
 		checks=$((checks+1))
@@ -150,26 +226,25 @@ check_home_candidate() {
 		sleep "$delay" || return 0
 		module_enabled || return 0
 		[ ! -e "$STATE/disable_home_recovery" ] || return 0
-		if [ -n "$first" ] && [ "$(digital_mode_get)" != 3 ]; then
-			home_result "Skipped (Passthrough not selected)"
+		if [ -n "$first" ] && ! passthrough_selected; then
+			home_result "$result"
 			return 0
 		fi
 		away_from_player "$previous" || { home_result "Skipped (foreground changed or PiP)"; return 0; }
-		sample=$(paused_for_client 2 "$previous")
+		sample=$(paused_for_client initial "$previous")
 		case "$sample" in
-		"Skipped (active output)"|"No paused HDMI track"|"AudioFlinger unavailable")
-			if [ "$checks" -lt "$((limit-1))" ] && { [ -z "$first" ] || [ "$sample" = "Skipped (active output)" ]; }; then
+		busy|missing|unavailable)
+			if [ "$checks" -lt "$((limit-1))" ] && { [ -z "$first" ] || [ "$sample" = busy ]; }; then
 				quiet=0
 				continue
 			fi
-			home_result "$sample"
+			home_result "$(home_reason "$sample")"
 			return 0 ;;
 		[0-9]*' '*[0-9A-Fa-f]) ;;
-		*) home_result "${sample:-AudioFlinger unavailable}"; return 0 ;;
+		*) home_result "$(home_reason "$sample")"; return 0 ;;
 		esac
 		if [ -z "$first" ]; then
 			first=$sample
-			# Digest the PID, session, port and optional playback head.
 			key=$(printf '%s' "$first" | "$BB" sha256sum | cut -d' ' -f1)
 			[ "${#key}" -eq 64 ] || return 0
 			if home_cooling_down "$key"; then
@@ -180,56 +255,44 @@ check_home_candidate() {
 			home_result "Skipped (track changed)"
 			return 0
 		fi
-		quiet=$((quiet+1))
-		[ "$quiet" -lt 2 ] || break
+		if [ "$quiet" = 1 ]; then
+			printf '%s %s\n' "$key" "$first"
+			return 0
+		fi
+		quiet=1
 	done
-	if [ "$quiet" != 2 ]; then
-		home_result "Skipped (track or foreground changed)"
-		return 0
-	fi
-	pid=${first%% *}
-	session=${first#* }
-	session=${session%% *}
-	# The final AudioFlinger and foreground dumps can take several seconds.
-	# Revalidate before spending the cooldown or contacting a player.
-	if [ "$(digital_mode_get)" != 3 ]; then
-		home_result "Skipped (Passthrough not selected)"
-		return 0
-	fi
-	module_running && [ ! -e "$STATE/disable_home_recovery" ] || return 0
-	# The Binder call can block while the user returns to the paused app.
-	if ! away_from_player "$previous" || [ "$(client_package "$pid")" != "$previous" ]; then
-		home_result "Skipped (client or foreground changed)"
-		return 0
-	fi
-	[ ! -e "$STATE/disable_home_recovery" ] && module_enabled && record_home_attempt "$key" || return 0
-	printf '%s %s %s\n' "$pid" "$session" "$previous"
+	home_result "Skipped (track or foreground changed)"
 }
 
 check_home() {
-	local previous=$1 reply rc=0 result pid session pause
+	local previous=$1 candidate reply result pid session pause switch_probe
 	case "$previous" in ''|*[!A-Za-z0-9_.]*|"$2") return 0 ;; esac
 	[ ! -e "$STATE/disable_home_recovery" ] && module_enabled || return 0
 	# Avoid starting a VM or waiting for a pause on ordinary app switches.
-	if [ "$(paused_output 5)" != candidate ]; then
-		home_result "No paused HDMI track"
-		return 0
-	fi
-	reply=$(check_home_candidate "$previous" | recover_paused_track) || rc=$?
-	case "$rc:$reply" in
+	switch_probe=$(paused_output probe)
+	case "$switch_probe" in
+	candidate|candidate\ *) ;;
+	*) home_result "No paused HDMI track"; return 0 ;;
+	esac
+	candidate=$(check_home_candidate "$previous")
+	[ -n "$candidate" ] || return 0
+	reply=$(dispatch_handoff "$previous" "${candidate#* }") || return 0
+	case "$reply" in
+	[012]:*) record_home_attempt "${candidate%% *}" || log "Home: could not record cooldown" ;;
+	esac
+	case "$reply" in
 	0:"seek "*)
 		read -r pid session pause <<EOF
-${reply#seek }
+${reply#0:seek }
 EOF
-		check_seek_result "$pid" "$session" "$pause" "$previous" ;;
+		check_seek_result "$pid" "$session" "$pause" "$previous" || return 0 ;;
 	0:pcm)
 		sleep 1
-		result=$(paused_output 3)
-		result=${result:-PCM requested, release unconfirmed} ;;
+		result=$(paused_output result)
+		result=$(home_reason "${result:-unconfirmed}") ;;
 	0:*) result="Unexpected player helper response" ;;
 	1:*) result="No eligible paused player or session" ;;
 	2:*) result="Android player API unavailable" ;;
-	3:*) return 0 ;; # No candidate. The shell already recorded the reason.
 	*) result="Player helper failed or timed out" ;;
 	esac
 	home_result "$result"

@@ -1,7 +1,9 @@
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Release a paused player's HDMI output by seeking or playing silent PCM.
@@ -19,7 +21,7 @@ public final class PausedTrack {
     private static final long SEEK_MS = 2000;
     private static final long END_MARGIN_MS = 1000;
     private static final long MAX_PAUSE_AGE_MS = 15_000;
-    static final long WAIT_FOR_PAUSE = -2;
+    static final long WAIT_FOR_PAUSE = -2, NEW_PLAYBACK = -3;
     private static final long SKIPPED = -1, USE_PCM = 0;
     private static final int STREAM_MUSIC = 3, CHANNEL_OUT_5POINT1 = 0xfc;
     private static final int PCM_16BIT = 2, MODE_STREAM = 1, INITIALIZED = 1;
@@ -33,29 +35,42 @@ public final class PausedTrack {
         return (Integer) call(obj, name);
     }
 
-    private static Object pausedTrack(Object manager, int pid, int session, int uid, boolean allowIdle)
+    private static List<?> players(Object audio) throws ReflectiveOperationException {
+        return (List<?>) call(audio, "getActivePlaybackConfigurations");
+    }
+
+    // A new player can start during the final DroidAudio read. A '~' entry
+    // covers one AudioTrack seen empty in both snapshots, never a second start.
+    private static boolean newPlayback(List<?> players, Set<String> mixers)
             throws ReflectiveOperationException {
-        if (pid <= 1 || session <= 0 || uid <= 0 || uid >= 100000) return null;
-        List<?> players = (List<?>) call(manager, "getActivePlaybackConfigurations");
-        Object match = null;
+        Set<String> remaining = new HashSet<>(mixers);
+        for (Object player : players) {
+            if (number(player, "getPlayerState") != STARTED) continue;
+            String id = number(player, "getClientPid") + ":" + number(player, "getSessionId");
+            if (remaining.remove(id)) continue;
+            if (!remaining.remove("~" + id) || number(player, "getPlayerType") != AUDIO_TRACK) return true;
+        }
+        return false;
+    }
+
+    private static boolean pausedTrack(List<?> players, int pid, int session, int uid, boolean allowIdle)
+            throws ReflectiveOperationException {
+        if (pid <= 1 || session <= 0 || uid <= 0 || uid >= 100000) return false;
+        boolean found = false;
         for (Object player : players) {
             int state = number(player, "getPlayerState");
-            if (number(player, "getClientPid") != pid) continue;
-            if (state == STARTED) return null;
-            if (number(player, "getSessionId") != session) continue;
-            if (match != null || (state != PAUSED && !(allowIdle && state == IDLE))
-                    || number(player, "getPlayerType") != AUDIO_TRACK)
-                return null;
-            match = player;
+            boolean samePid = number(player, "getClientPid") == pid;
+            boolean sameUid = number(player, "getClientUid") == uid;
+            if (state == STARTED && (samePid || sameUid)) return false;
+            if (samePid && number(player, "getSessionId") == session) {
+                if (found || !sameUid || (state != PAUSED && !(allowIdle && state == IDLE))
+                        || number(player, "getPlayerType") != AUDIO_TRACK) return false;
+                found = true;
+            } else if (state == PAUSED && sameUid) {
+                return false;
+            }
         }
-        if (match == null || number(match, "getClientUid") != uid) return null;
-        for (Object player : players) {
-            if (player == match) continue;
-            int state = number(player, "getPlayerState");
-            if ((state == STARTED || state == PAUSED) && number(player, "getClientUid") == uid)
-                return null;
-        }
-        return match;
+        return found;
     }
 
     // The user can return to the movie during app_process startup. Check again
@@ -89,10 +104,12 @@ public final class PausedTrack {
 
     // A successful seek returns the pause timestamp for a possible PCM retry.
     static long requestHandoff(Object audio, Object activity, List<?> controllers, String source,
-                               int uid, int pid, int session, long now, long retryPause)
+                               int uid, int pid, int session, long now, long retryPause, Set<String> mixers)
             throws ReflectiveOperationException {
-        if (retryPause < 0 || !awayFromPlayer(activity, source)
-                || pausedTrack(audio, pid, session, uid, retryPause > 0) == null) return SKIPPED;
+        if (retryPause < 0 || !awayFromPlayer(activity, source)) return SKIPPED;
+        List<?> currentPlayers = players(audio);
+        if (!pausedTrack(currentPlayers, pid, session, uid, retryPause > 0)) return SKIPPED;
+        if (newPlayback(currentPlayers, mixers)) return NEW_PLAYBACK;
         Object target = null;
         for (Object controller : controllers) {
             if (!source.equals(call(controller, "getPackageName"))) continue;
@@ -124,8 +141,10 @@ public final class PausedTrack {
         if (controls == null) return USE_PCM;
         long earlier = Math.max(500L, position - SEEK_MS);
         java.lang.reflect.Method seek = controls.getClass().getMethod("seekTo", long.class);
-        if (!awayFromPlayer(activity, source)
-                || pausedTrack(audio, pid, session, uid, false) == null) return SKIPPED;
+        if (!awayFromPlayer(activity, source)) return SKIPPED;
+        currentPlayers = players(audio);
+        if (!pausedTrack(currentPlayers, pid, session, uid, false)) return SKIPPED;
+        if (newPlayback(currentPlayers, mixers)) return NEW_PLAYBACK;
         seek.invoke(controls, earlier);
         try {
             Thread.sleep(100);
@@ -137,6 +156,13 @@ public final class PausedTrack {
                 || !awayFromPlayer(activity, source)) return SKIPPED;
         long current = (Long) call(latest, "getPosition");
         if (current != position && current != earlier) return SKIPPED;
+        // The original track may be gone, idle or on another port after seeking.
+        currentPlayers = players(audio);
+        if (newPlayback(currentPlayers, mixers)) return SKIPPED;
+        for (Object player : currentPlayers) {
+            if (number(player, "getPlayerState") == STARTED && number(player, "getClientUid") == uid)
+                return SKIPPED;
+        }
         seek.invoke(controls, position);
         return updated;
     }
@@ -144,7 +170,7 @@ public final class PausedTrack {
     // Stereo effects can mix into the stuck stream. A 5.1 track uses the
     // separate direct PCM path. Two silent buffers last about 171 ms.
     static boolean writeSilence(Object track, Object audio, Object activity, String source,
-                                int uid, int pid, int session, boolean retry)
+                                int uid, int pid, int session, boolean retry, Set<String> mixers)
             throws ReflectiveOperationException {
         try {
             if (number(track, "getState") != INITIALIZED) return false;
@@ -153,8 +179,10 @@ public final class PausedTrack {
                     .getMethod("write", byte[].class, int.class, int.class);
             // Opening the output can take time. Cancel if playback or the
             // visible app changed in the meantime.
-            if (!awayFromPlayer(activity, source)
-                    || pausedTrack(audio, pid, session, uid, retry) == null) return false;
+            if (!awayFromPlayer(activity, source)) return false;
+            List<?> currentPlayers = players(audio);
+            if (!pausedTrack(currentPlayers, pid, session, uid, retry)
+                    || newPlayback(currentPlayers, mixers)) return false;
             call(track, "play");
             for (int i = 0; i < 2; i++) {
                 if ((Integer) write.invoke(track, silence, 0, silence.length) != silence.length)
@@ -182,6 +210,19 @@ public final class PausedTrack {
         return line.split(" ");
     }
 
+    static Set<String> readMixers(BufferedReader input) throws IOException {
+        String line = input.readLine();
+        if (line == null || line.length() > 1024) throw new IOException("Invalid mixer list");
+        Set<String> mixers = new HashSet<>();
+        if (line.isEmpty()) return mixers;
+        for (String id : line.split(",", -1)) {
+            if (!id.matches("~?[1-9][0-9]{0,9}:[1-9][0-9]{0,9}"))
+                throw new IOException("Invalid mixer identity");
+            mixers.add(id);
+        }
+        return mixers;
+    }
+
     private static int recover(Object audio) throws ReflectiveOperationException, IOException {
         Object thread = Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Object context = call(thread, "getSystemContext");
@@ -197,8 +238,10 @@ public final class PausedTrack {
         Object activity = getService.invoke(context, "activity");
         // Start the VM and initialize Binder while the shell checks HDMI.
         // All session, task and playback queries must use fresh data afterward.
-        String[] args = readCandidate(new BufferedReader(new InputStreamReader(System.in)));
+        BufferedReader input = new BufferedReader(new InputStreamReader(System.in));
+        String[] args = readCandidate(input);
         if (args == null) return 3;
+        Set<String> mixers = readMixers(input);
         int pid = Integer.parseInt(args[0]), session = Integer.parseInt(args[1]);
         String source = args[2];
         long retry = args.length == 4 ? Long.parseLong(args[3]) : 0;
@@ -212,7 +255,7 @@ public final class PausedTrack {
         for (int attempt = 0; ; attempt++) {
             List<?> controllers = (List<?>) active.invoke(sessions, new Object[]{null});
             long now = (Long) clock.invoke(null);
-            result = requestHandoff(audio, activity, controllers, source, uid, pid, session, now, retry);
+            result = requestHandoff(audio, activity, controllers, source, uid, pid, session, now, retry, mixers);
             if (result != WAIT_FOR_PAUSE || attempt == 2) break;
             try {
                 Thread.sleep(250);
@@ -221,12 +264,13 @@ public final class PausedTrack {
                 return 1;
             }
         }
+        if (result == NEW_PLAYBACK) return 4;
         if (result < 0) return 1;
         if (result == USE_PCM) {
             Object track = Class.forName("android.media.AudioTrack")
                     .getConstructor(int.class, int.class, int.class, int.class, int.class, int.class)
                     .newInstance(STREAM_MUSIC, 48000, CHANNEL_OUT_5POINT1, PCM_16BIT, BUFFER_BYTES, MODE_STREAM);
-            if (!writeSilence(track, audio, activity, source, uid, pid, session, retry > 0)) return 1;
+            if (!writeSilence(track, audio, activity, source, uid, pid, session, retry > 0, mixers)) return 1;
             System.out.println("pcm");
         } else {
             System.out.println("seek " + pid + " " + session + " " + result);

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +33,7 @@ class PackageTests(unittest.TestCase):
         output = builder.build(self.root)
         self.assertEqual(first, output.read_bytes())
         with zipfile.ZipFile(output) as z:
+            builder.validate_archive(z)
             self.assertIsNone(z.testzip())
             self.assertEqual(z.namelist(), sorted((*builder.TEXT, *builder.BINARY)))
             for i in z.infolist():
@@ -45,6 +47,28 @@ class PackageTests(unittest.TestCase):
                 else:
                     self.assertEqual(z.read(name), (self.module / name).read_bytes())
 
+    def test_manifest_omission_cannot_replace_an_installable_zip(self):
+        output = builder.build(self.root)
+        original = output.read_bytes()
+        for required in ('META-INF/com/google/android/update-binary',
+                         'META-INF/com/google/android/updater-script', 'common/mode.sh', 'service.sh'):
+            with self.subTest(required=required):
+                self.assertTrue((self.module / required).is_file())
+                incomplete = tuple(name for name in builder.TEXT if name != required)
+                with patch.object(builder, 'TEXT', incomplete):
+                    with self.assertRaisesRegex(ValueError, 'Missing required'):
+                        builder.build(self.root)
+                self.assertEqual(original, output.read_bytes())
+
+    def test_rejects_nonexecutable_installer_and_script(self):
+        with zipfile.ZipFile(builder.build(self.root)) as archive:
+            for required in ('META-INF/com/google/android/update-binary', 'action.sh'):
+                with self.subTest(required=required):
+                    info = archive.getinfo(required)
+                    with patch.object(info, 'external_attr', 0o100644 << 16):
+                        with self.assertRaisesRegex(ValueError, 'Bad mode'):
+                            builder.validate_archive(archive)
+
     def test_bad_hal_does_not_replace_existing_zip(self):
         output = builder.build(self.root)
         previous = output.read_bytes()
@@ -56,10 +80,10 @@ class PackageTests(unittest.TestCase):
     def test_pinned_kernel_helper_and_module_identity(self):
         with zipfile.ZipFile(builder.build(self.root)) as archive:
             self.assertIn('common/watch.sh', archive.namelist())
-            self.assertIn(b'v20 in=', archive.read(builder.DECODER))
+            self.assertIn(b'v22 in=', archive.read(builder.DECODER))
             prop = dict(line.split('=', 1) for line in archive.read('module.prop').decode().splitlines())
             self.assertEqual(prop['id'], 'onn_lossless_passthrough')
-            self.assertEqual((prop['version'], prop['versionCode']), ('v2.4.1', '20'))
+            self.assertEqual((prop['version'], prop['versionCode']), ('v2.4.2', '24'))
         (self.module / 'kernel/t9015rate.ko').write_bytes(b'wrong kernel helper')
         with self.assertRaisesRegex(ValueError, 'kernel helper'):
             builder.build(self.root)

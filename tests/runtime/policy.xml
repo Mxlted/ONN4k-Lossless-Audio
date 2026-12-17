@@ -1,0 +1,22 @@
+<audioPolicyConfiguration>
+  <mixPort name="compress offload"
+     role="source" flags="AUDIO_OUTPUT_FLAG_DIRECT">
+    <!-- <profile format="AUDIO_FORMAT_DTS_HD" /> -->
+  </mixPort>
+  <mixPort name="ms12 direct" role="source">
+    <profile name="existing" format="AUDIO_FORMAT_DTS_HD" />
+  </mixPort>
+  <mixPort name="tunnel" flags="AUDIO_OUTPUT_FLAG_HW_AV_SYNC">
+  </mixPort>
+  <mixPort name="tunnel compress offload" flags="AUDIO_OUTPUT_FLAG_HW_AV_SYNC" maxOpenCount="1">
+  </mixPort>
+  <mixPort name="direct pcm" role="source" maxOpenCount="3" maxActiveCount="3">
+  </mixPort>
+  <devicePort tagName="HDMI Out" role="sink" />
+  <surroundSound>
+    <formats>
+      <format name="AUDIO_FORMAT_DOLBY_TRUEHD" />
+      <format name="AUDIO_FORMAT_DTS_HD" />
+    </formats>
+  </surroundSound>
+</audioPolicyConfiguration>

@@ -5,6 +5,40 @@ revised ZIP (code 17) checks player capabilities and the paused HDMI track
 for all apps. It supports Home and direct app changes. The [recovery guide](playback-and-recovery.md#audio-after-pressing-home)
 describes the current behavior and opt-out.
 
+## Empty VLC track after Back
+
+On the US onn 4K Pro, standalone VLC 3.7.2 Beta 3 left a track behind
+after playing a local test clip and exiting with Back. Android reported
+the track as started. AudioFlinger showed a disabled PCM track with no
+frames played or queued. On v2.4.2 test code 23, pressing Home during a
+subsequent Plex movie produced `Skipped (new playback)` and HDMI stayed
+on Dolby Digital Plus.
+
+With v2.4.2 code 24 installed, we reproduced the empty track and left
+VLC running in the background for the entire test.
+
+| Remote action | HDMI and player state |
+| --- | --- |
+| Start Plex | Dolby Digital Plus with Atmos |
+| Press Home during playback | Stereo PCM after about four seconds. Plex kept its paused track. |
+| Play a SmartTube video | Audible 48 kHz stereo with picture |
+| Return to Plex and press Play | Dolby Digital Plus on the same audio session. Picture and Atmos were in sync. |
+| Switch to Stremio ExoPlayer | 7.1 TrueHD at 48 kHz with picture and Atmos |
+| Press Home during TrueHD playback | Stereo PCM after about five seconds |
+
+The listener logged `Silent track, HDMI reports PCM` after leaving Plex
+and `Seek requested, HDMI reports PCM` after leaving Stremio.
+The empty VLC track kept the same track ID, process, session and port.
+The [recovery checks](playback-and-recovery.md#audio-after-pressing-home)
+only ignore it while it stays inactive and empty.
+
+VLC itself can still fail to send audio. It logged a `DynamicsProcessing`
+error when opening a 5.1 PCM output for a TrueHD clip. With software-decoded
+test video, VLC sent stereo samples but the 5.1 track again stayed empty.
+In a separate test with that empty direct track present, a test client
+played and paused Dolby Digital. Running the recovery check returned
+HDMI to stereo while the Dolby track stayed paused.
+
 ## Switching from Plex to Stremio
 
 On the US box with v2.4 code 17, pressing Home during Plex DD+ Atmos

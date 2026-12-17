@@ -59,28 +59,6 @@ set_status() {
 	log "status: $1"
 }
 
-# Apply, the monitor and Action all use live mount and output observations.
-# Avoid rewriting module.prop on every periodic check.
-set_output_status() {
-	local mode=$1 actual=$2 status hd=0
-	check_running || return 0
-	if dts_pair_ready; then hd=1; elif ! dts_pair_absent; then hd=invalid; fi
-	if [ "$hd" = invalid ]; then
-		status="DTS library mount mismatch. Disable the module and reboot"
-	elif refresh_pending; then
-		status="Applied. Passthrough refresh pending. Check Magisk Action"
-	elif [ "$mode" != 3 ]; then
-		status="Applied. Kept $(mode_name "$mode"). Select Passthrough in Action for lossless audio"
-	elif [ "$actual" != BYPASS ]; then
-		status="Applied, but HAL Passthrough unconfirmed. Check Magisk Action"
-	elif [ "$hd" = 1 ]; then
-		status="Active. TrueHD/Atmos + DTS-HD MA passthrough"
-	else
-		status="Active. TrueHD/Atmos + DTS Core (DTS-HD unavailable)"
-	fi
-	set_status "$status. Log: $LOG" || log "Could not update module description"
-}
-
 write_marker() {
 	printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1"
 }
@@ -215,166 +193,8 @@ t9015_data_base() (
 	printf '0\n' > "$knob" && read_codec_base
 )
 
-parse_mode() {
-	# The first Parcel word is Binder status. Reject exceptions even if
-	# the error payload contains what looks like a valid mode.
-	tr '\t\r\n' '   ' | sed -n 's/^[^()]*Parcel( *\(0x00000000: *\)\{0,1\}00000000  *0000000\([0-4]\)[ )].*/\2/p'
-}
-
-digital_mode_get() {
-	local mode
-	mode=$("$BB" timeout 4 "$SYS/service" call "$DROIDAUDIO" 22 2>/dev/null | parse_mode)
-	[ -n "$mode" ] && printf '%s\n' "$mode"
-}
-
-# Distinguish an explicit rejection (1) from a timeout or lost reply (2).
-# A successful transaction is only a request. Confirm the actual mode separately.
-request_mode() {
-	local reply status rc=0
-	reply=$("$BB" timeout 4 "$SYS/service" call "$DROIDAUDIO" 21 i32 "$1" s16 "" 2>/dev/null) || rc=$?
-	case "$rc" in 0) ;; 1) return 1 ;; *) return 2 ;; esac
-	# service can print a Binder exception and still exit successfully.
-	status=$(printf '%s\n' "$reply" | tr '\t\r\n' '   ' |
-		sed -n 's/^[^()]*Parcel( *\(0x00000000: *\)\{0,1\}\([[:xdigit:]]\{8\}\)[ )].*/\2/p')
-	[ -z "$status" ] || [ "$status" = 00000000 ]
-}
-
-digital_mode_set() {
-	request_mode "$1" && [ "$(digital_mode_get)" = "$1" ]
-}
-
 overlay_set() {
 	"$BB" timeout 5 "$SYS/cmd" overlay "$1" --user 0 "$OVERLAY_PKG" >/dev/null 2>&1
-}
-
-# A valid marker is the only evidence that Automatic is our temporary
-# selection. Never infer that from the HAL mode or the original_mode snapshot.
-refresh_pending() {
-	local phase
-	[ -f "$STATE/refresh.pending" ] || return 1
-	phase=$(cat "$STATE/refresh.pending") || return 1
-	case "$phase" in
-	3|3:auto) return 0 ;;
-	3:auto:*) case "${phase#3:auto:}" in ''|*[!0-9]*|0?*|???????????*) return 1 ;; esac ;;
-	*) return 1 ;;
-	esac
-}
-
-# An unmarked PCM/Auto/Manual/Always selection belongs to the user.
-# Uninstall passes the pending flag captured before removing the state directory.
-restore_mode() {
-	local saved=$1 pending=${2:-0} mode
-	case "$saved" in 0|1|2|3|4) ;; *) return 0 ;; esac
-	mode=$(digital_mode_get) || return 1
-	[ "$mode" != "$saved" ] || return 0
-	if [ "$mode" = 3 ] || { [ "$pending" = 1 ] && [ "$mode" = 1 ]; }; then
-		digital_mode_set "$saved"
-	fi
-}
-
-hal_mode() {
-	"$SYS/dumpsys" -t 4 media.audio_flinger 2>/dev/null |
-		sed -n 's/.*digital_audio_mode[[:space:]]*:[[:space:]]*\([A-Z_][A-Z_]*\).*/\1/p' | head -n 1
-}
-
-# With arguments the caller is the supervisor. Check its PID observation
-# again under the lock, including after syncing the marker to disk.
-refresh_allowed() {
-	check_running || return 1
-	[ "$#" -gt 0 ] || return 0
-	[ ! -e "$STATE/disable_hal_recovery" ] &&
-		{ [ -z "$1" ] || [ "$(service_pid vendor.audio-hal)" = "$1" ]; }
-}
-
-# Return 2 for a skipped attempt, 1 for unconfirmed BYPASS and 3 only
-# when an actual Passthrough write is still outstanding. A timestamped
-# 3:auto marker protects a delayed request without claiming Auto forever.
-recover_bypass() (
-	local mode fresh=0 rc=0 phase now since
-	mkdir "$STATE/refresh.lock" 2>/dev/null || exit 2
-	trap 'rmdir "$STATE/refresh.lock" 2>/dev/null || :' EXIT
-	trap 'exit 1' HUP INT TERM
-	refresh_allowed "$@" || exit 2
-	if ! refresh_pending; then
-		[ -z "${2:-}" ] || exit 2
-		[ "$(hal_mode)" = AUTO ] && [ "$(digital_mode_get)" = 3 ] || exit 2
-		now=$(uptime_seconds) || exit 2
-		write_marker "$STATE/refresh.pending" "3:auto:$now" || exit 2
-		if ! sync || [ "$(hal_mode)" != AUTO ] || [ "$(digital_mode_get)" != 3 ] ||
-		   ! refresh_allowed "$@"; then
-			rm -f "$STATE/refresh.pending"
-			exit 2
-		fi
-		log "HAL in AUTO with Passthrough selected, refreshing output mode"
-		fresh=1
-		request_mode 1 || rc=$?
-		if [ "$rc" = 1 ]; then
-			# Only an explicit refusal cancels the refresh. A timed-out write may still land.
-			rm -f "$STATE/refresh.pending"
-			exit 1
-		fi
-		if [ "$(digital_mode_get)" = 1 ]; then
-			write_marker "$STATE/refresh.pending" 3 || exit 1
-		else
-			log "Automatic mode not acknowledged during refresh"
-			sleep 1
-		fi
-	fi
-	mode=$(digital_mode_get) || exit 1
-	phase=$(cat "$STATE/refresh.pending") || exit 1
-	# Only an unobserved Automatic request expires. A confirmed temporary
-	# selection (phase 3) remains recoverable through long Binder outages.
-	case "$phase" in
-	3:auto:*)
-		now=$(uptime_seconds) || exit 1
-		since=${phase#3:auto:}
-		if [ "$now" -lt "$since" ] || [ $((now-since)) -ge 90 ]; then
-			rm -f "$STATE/refresh.pending" || exit 1
-			log "Automatic never observed in time, ending refresh wait"
-			[ "$mode" = 3 ] && [ "$(hal_mode)" = BYPASS ]
-			exit $?
-		fi ;;
-	esac
-	case "$mode" in
-	1)
-		[ "${2:-}" != observe ] || exit 2
-		write_marker "$STATE/refresh.pending" 3 || exit 1
-		refresh_allowed "$@" || exit 2
-		digital_mode_set 3 || log "Passthrough restore not acknowledged" ;;
-	3)
-		if [ "$phase" != 3 ]; then
-			if [ "$phase" = 3:auto ]; then
-				now=$(uptime_seconds) || exit 1
-				write_marker "$STATE/refresh.pending" "3:auto:$now" || exit 1
-			fi
-			if [ "$fresh" = 0 ] && [ "$#" = 0 ] && [ "$(hal_mode)" != BYPASS ]; then
-				refresh_allowed "$@" || exit 2
-				digital_mode_set 3 || log "Manual Passthrough request unconfirmed"
-			fi
-			exit 1
-		fi ;;
-	0|2|4) rm -f "$STATE/refresh.pending"; exit 1 ;;
-	esac
-	# Confirm after settling. Preserve the journal on a lost Binder reply,
-	# including after an apparently successful immediate readback.
-	sleep 1
-	case "$(digital_mode_get)" in
-	3)
-		rm -f "$STATE/refresh.pending" || exit 1 ;;
-	0|2|4) rm -f "$STATE/refresh.pending"; exit 1 ;;
-	*) [ "$mode" != 1 ] || exit 3; exit 1 ;;
-	esac
-	[ "$(hal_mode)" = BYPASS ]
-)
-
-update_output_status() {
-	local mode actual=""
-	if refresh_pending; then
-		set_output_status "" ""
-	elif mode=$(digital_mode_get); then
-		if [ "$mode" = 3 ]; then actual=$(hal_mode); fi
-		set_output_status "$mode" "$actual"
-	fi
 }
 
 audio_ready() {
@@ -392,13 +212,6 @@ service_pid() {
 	pid=$(getprop "init.svc_debug_pid.$1")
 	case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
 	printf '%s\n' "$pid"
-}
-
-mode_name() {
-	case "$1" in
-	0) echo PCM ;; 1) echo Automatic ;; 2) echo Manual ;;
-	3) echo Passthrough ;; 4) echo Always ;; *) echo unknown ;;
-	esac
 }
 
 surround_has_truehd() {

@@ -1,4 +1,4 @@
-# Appended to the module's local compat.sh and dtshd.sh by verify_on_device.py.
+# Appended to the module's local compat.sh, mode.sh and dtshd.sh by verify_on_device.py.
 # preflight, postflash and all do not invoke apply, patch files or change modes.
 failures=0
 fail_check() { echo "FAIL  $*"; failures=$((failures+1)); }

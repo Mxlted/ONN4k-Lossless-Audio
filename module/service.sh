@@ -4,6 +4,7 @@ MODDIR=$(cd "$(dirname "$0")" && pwd) || exit 1
 umask 077
 if [ "${1:-}" = --watch ]; then
 	. "$MODDIR/common/dtshd.sh"
+	. "$MODDIR/common/mode.sh"
 	[ "$(cat "$PROC/sys/kernel/random/boot_id")" = "$2" ] &&
 		[ -d "$STATE/lock-$2" ] && check_running || exit 1
 	. "$MODDIR/common/home.sh"

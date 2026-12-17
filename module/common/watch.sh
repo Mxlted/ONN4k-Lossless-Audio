@@ -36,7 +36,7 @@ record_restore() {
 		HAL_RESUME_TRIES=$((HAL_RESUME_TRIES+1))
 		HAL_RESUME_WAIT=3
 		if [ "$HAL_RESUME_TRIES" -ge 3 ]; then
-			log "HAL monitor: Passthrough restore retries exhausted, use Action to retry"
+			log "HAL monitor: output restore retries exhausted, use Action to retry"
 		fi
 	fi
 	update_output_status
@@ -63,7 +63,7 @@ hal_tick() {
 
 	# A PID can precede AudioFlinger, DroidAudio and a readable HAL dump
 	# by many ticks. Only actual mode changes count against the limits.
-	refresh_allowed "$expected" && audio_ready && mode=$(digital_mode_get) || return 0
+	refresh_allowed "$expected" && audio_ready || return 0
 	if refresh_pending; then
 		# Completing our own temporary Auto selection takes priority over
 		# the toggle limits. Back off if a live service rejects the restore.
@@ -71,7 +71,6 @@ hal_tick() {
 		if [ "$HAL_RESUME_TRIES" -ge 3 ] || [ "$HAL_RESUME_WAIT" -gt 0 ]; then
 			request=observe
 			if [ "$HAL_RESUME_WAIT" -gt 0 ]; then HAL_RESUME_WAIT=$((HAL_RESUME_WAIT-1)); fi
-			[ "$mode" != 1 ] || return 0
 		fi
 		recover_bypass "$expected" "$request" || result=$?
 		[ "$result" != 2 ] || return 0
@@ -83,6 +82,7 @@ hal_tick() {
 		return 0
 	fi
 	HAL_RESUME_WAIT=0 HAL_RESUME_TRIES=0
+	mode=$(digital_mode_get) || return 0
 	if [ "$mode" = 3 ]; then actual=$(hal_mode); fi
 	if [ "$mode" != 3 ] || [ "$actual" = BYPASS ]; then
 		set_output_status "$mode" "$actual"

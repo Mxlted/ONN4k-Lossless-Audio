@@ -35,6 +35,7 @@ def probe(command, confirm=False):
         f"expected_files={shlex.quote(hashes)}",
         f"policy_awk={shlex.quote(entries['common/policy.awk'].decode())}",
         entries["common/compat.sh"].decode(),
+        entries["common/mode.sh"].decode(),
         entries["common/dtshd.sh"].decode(),
         PROBE.read_text(encoding="utf-8"),
     ]

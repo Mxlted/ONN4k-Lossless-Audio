@@ -221,6 +221,36 @@ The module also enables hidden audio options that onn left in the firmware:
 - The module sets the HAL to Passthrough mode at boot, so the box behaves as
   "passthrough" for every format your receiver supports.
 
+## Changelog
+
+### v2.3
+- **7.1 DTS-HD MA and DTS:X now bitstream in ExoPlayer apps** (Nuvio, Just
+  Player, …). Before, those apps decoded 7.1 DTS tracks to 7.1 PCM in software,
+  while 5.1 tracks and other players (Stremio, Kodi) were fine. Cause: MKV DTS
+  tracks are read as plain DTS, and the box only advertised plain DTS up to 5.1.
+  The module now adds a 7.1 DTS profile to the audio policy. No binary changes.
+- Tested in Nuvio on the Canadian unit: Ex Machina (DTS:X 7.1) shows DTS:X on the
+  receiver; TrueHD 7.1 Atmos and DTS-HD MA 5.1 still bitstream as before.
+
+### v2.2
+- DTS burst timing is now read from each frame's core header. **44.1 kHz DTS**
+  (previously silent) plays; 48 kHz DTS core and DTS-HD MA unchanged.
+
+### v2.1
+- **Real DTS-HD MA / DTS:X lossless** over HDMI high-bit-rate: replacement DTS
+  decoder that builds IEC 61937-5 type IV bursts, plus three boot-time patches to
+  `libamladecs.so`. (v2.0 only sent the DTS core.)
+- **TrueHD fixed**: the HAL now runs in real Passthrough mode, so TrueHD goes out
+  as TrueHD instead of being decoded and re-wrapped as MAT PCM.
+- US firmware support (separate patched HAL, picked by SHA-256 at boot).
+
+### v2.0
+- DTS-HD MA / DTS:X support alongside TrueHD: HAL patches so Android sees DTS-HD,
+  DTS/DTS-HD profiles in the audio policy, Passthrough audio config.
+
+### v1.0
+- TrueHD / Atmos passthrough.
+
 ## Removing it
 
 Disable or remove it in Magisk and reboot. If you can't get into Magisk:

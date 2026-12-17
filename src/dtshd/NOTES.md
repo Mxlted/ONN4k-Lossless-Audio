@@ -69,3 +69,14 @@ Reddit report: "DTS 5.1 48 kHz breaking up, DTS x96 fine; AAC 5.1/7.1 don't play
   the DIRECT track and never writes a frame (server pos 0, track removed after ~2 s); identical with the module
   fully unmounted (stock HAL, AUTO), so it's VLC, not the module.
 - Note: restarting vendor.audio-hal drops the HAL back to AUTO; re-push mode via DroidAudio call 21 (1, then 3).
+
+## v2.3 (2026-12-16): 7.1 DTS in ExoPlayer apps (policy only, no binary change)
+Report: Nuvio played Ex Machina (FGT UHD remux, DTS:X 7.1) without passthrough; Stremio was fine.
+Reproduced on the dev box: Nuvio (Media3 1.8) opened a 7.1 PCM_16_BIT DIRECT output, FfmpegAudioRenderer
+decoded the core. MKV `A_DTS` -> audio/vnd.dts -> ENCODING_DTS, 8 ch; Media3 checks the channel count
+against getDirectProfilesForAttributes (mixPort profiles). Plain DTS on the mixPorts only came from the HAL
+dynamic profile (max 0x3f, 5.1), so 8 ch was refused (`NoSupport [channelCount.support, 8]` for the c2 dts
+decoder too). Our 7.1 profiles were DTS_HD (mixPorts) and DTS on the device port, which Media3 doesn't read.
+Fix: static `dts raw` 7.1 profile on `ms12 direct` + `compress offload`. After: HAL opens DTS_HD 0x63f
+flags 0x11, DtsHdPT bursts, card0 device1 192k x 8, HDMITX "DTS-HD MA"; Denon showed DTS:X.
+TrueHD 7.1 (Grinch FGT) unchanged: RAW_DIRECT, MAT bypass, HDMITX "Dolby TrueHD".

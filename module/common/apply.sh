@@ -109,18 +109,23 @@ fail() {
 #   3. Add DOLBY_TRUEHD and DTS_HD to the <surroundSound> format list
 #   4. Add DTS and DTS_HD profiles to the HDMI Out device port so
 #      AudioDeviceInfo.getEncodings() exposes them to apps
+#   5. Add a static 7.1 DTS profile to the same two mixPorts. The HAL's dynamic DTS profile stops
+#      at 5.1, and ExoPlayer (Media3) maps MKV "A_DTS" tracks to plain DTS and checks the channel
+#      count against the mixPort profiles (getDirectProfilesForAttributes), so 7.1 DTS-HD MA / DTS:X
+#      was refused passthrough and decoded to PCM (Nuvio, Ex Machina DTS:X 7.1).
 DTS_HD_PROFILE='<profile name="dtshd raw" format="AUDIO_FORMAT_DTS_HD" samplingRates="44100 48000 88200 96000 192000" channelMasks="AUDIO_CHANNEL_OUT_MONO AUDIO_CHANNEL_OUT_STEREO AUDIO_CHANNEL_OUT_5POINT1 AUDIO_CHANNEL_OUT_7POINT1" />'
+DTS_PROFILE='<profile name="dts raw" format="AUDIO_FORMAT_DTS" samplingRates="32000 44100 48000" channelMasks="AUDIO_CHANNEL_OUT_MONO AUDIO_CHANNEL_OUT_STEREO AUDIO_CHANNEL_OUT_5POINT1 AUDIO_CHANNEL_OUT_7POINT1" />'
 make_policy() {
-	awk -v dtshd_profile="$DTS_HD_PROFILE" '
-		# Insert DTS_HD profile into compress offload and ms12 direct mixPorts
-		/name="compress offload"/ || /name="ms12 direct"/ { in_mix = 1; has_dtshd_mix = 0 }
+	awk -v dtshd_profile="$DTS_HD_PROFILE" -v dts_profile="$DTS_PROFILE" '
+		# Insert DTS_HD and 7.1 DTS profiles into compress offload and ms12 direct mixPorts
+		/name="compress offload"/ || /name="ms12 direct"/ { in_mix = 1; has_dtshd_mix = 0; has_dts_mix = 0 }
 		in_mix && /AUDIO_FORMAT_DTS_HD/ { has_dtshd_mix = 1 }
+		in_mix && /"AUDIO_FORMAT_DTS"/ { has_dts_mix = 1 }
 		in_mix && /<\/mixPort>/ {
-			if (!has_dtshd_mix) {
-				match($0, /^[ \t]*/)
-				indent = substr($0, 1, RLENGTH) "    "
-				print indent dtshd_profile
-			}
+			match($0, /^[ \t]*/)
+			indent = substr($0, 1, RLENGTH) "    "
+			if (!has_dtshd_mix) print indent dtshd_profile
+			if (!has_dts_mix)   print indent dts_profile
 			in_mix = 0
 		}
 		# Expand bare HDMI Out device port to include DTS and DTS_HD profiles

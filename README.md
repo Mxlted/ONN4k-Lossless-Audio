@@ -1,6 +1,6 @@
 # onn 4K Pro — Full Lossless Audio Passthrough
 
-### ⬇️ [Download onn-lossless-passthrough-v2.2.zip](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/latest/download/onn-lossless-passthrough-v2.2.zip)
+### ⬇️ [Download onn-lossless-passthrough-v2.3.zip](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/latest/download/onn-lossless-passthrough-v2.3.zip)
 Flash it in Magisk and reboot. [All releases](https://github.com/kushmint/ONN4k-Lossless-Audio/releases)
 
 ---
@@ -39,7 +39,7 @@ streaming box sends the same bit-perfect lossless audio that $200+ players do.
 | Dolby TrueHD | Re-encoded to DD+ | Lossless passthrough |
 | Dolby Atmos (TrueHD) | Re-encoded to DD+ | Lossless passthrough |
 | DTS-HD Master Audio | Downgraded to DTS core | **Lossless passthrough** |
-| DTS:X | Downgraded to DTS core | **Lossless passthrough** |
+| DTS:X | Downgraded to DTS core | **Lossless passthrough** (7.1 in ExoPlayer apps since v2.3) |
 | Dolby Digital / DD+ | Passthrough | Passthrough (checked) |
 | DTS core only (48 kHz and 44.1 kHz) | Passthrough | Passthrough (checked, v2.2) |
 
@@ -82,7 +82,7 @@ If you get it working on another firmware, open an issue.
 
 1. Root your onn 4K Pro with Magisk. Don't have root yet? Use the unlock and
    root script: [onn-4k-pro-2026-unlock-root](https://github.com/kushmint/onn-4k-pro-2026-unlock-root).
-2. Flash `onn-lossless-passthrough-v2.2.zip` in Magisk and reboot.
+2. Flash `onn-lossless-passthrough-v2.3.zip` in Magisk and reboot.
 3. About a minute after boot, the sound cuts out briefly as the module kicks in.
 4. Done.
 
@@ -135,6 +135,12 @@ The stock HAL *detects* DTS-HD from the receiver's EDID — then hides it.
 The module also adds `AUDIO_FORMAT_DTS_HD` / `AUDIO_FORMAT_DTS` profiles to the
 audio policy XML (`compress offload`, `ms12 direct`, and the HDMI Out device
 port) so apps see them in `AudioDeviceInfo.getEncodings()`.
+
+Both mixPorts also get a static **7.1 `AUDIO_FORMAT_DTS`** profile (v2.3). The HAL's
+own DTS profile stops at 5.1, and ExoPlayer/Media3 apps (Nuvio, Just Player, ...)
+read MKV DTS-HD MA / DTS:X tracks as plain DTS and check their channel count
+against the mixPort profiles. Before v2.3, 7.1 DTS-HD MA and DTS:X tracks were
+refused passthrough in those apps and decoded to 7.1 PCM; 5.1 tracks were fine.
 
 **2. Send the *whole* DTS-HD stream, not just the core.** The stock DTS
 "decoder" (`libHwAudio_dtshd.so`, SoftDCA) only strips the DTS core

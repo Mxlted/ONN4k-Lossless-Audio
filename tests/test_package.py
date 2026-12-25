@@ -1,7 +1,9 @@
 """Host-only checks for the Magisk archive and offline patch guards."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +39,7 @@ class PackageTests(unittest.TestCase):
             builder.validate_archive(z)
             self.assertIsNone(z.testzip())
             self.assertEqual(z.namelist(), sorted((*builder.TEXT, *builder.BINARY)))
+            self.assertFalse([n for n in z.namelist() if 'audio.primary' in n])
             for i in z.infolist():
                 name = i.filename
                 self.assertNotIn('\\', name)
@@ -70,11 +73,11 @@ class PackageTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'Bad mode'):
                             builder.validate_archive(archive)
 
-    def test_bad_hal_does_not_replace_existing_zip(self):
+    def test_bad_helper_does_not_replace_existing_zip(self):
         output = builder.build(self.root)
         previous = output.read_bytes()
-        (self.module / next(iter(builder.HALS))).write_bytes(b'damaged')
-        with self.assertRaisesRegex(ValueError, 'HAL_PATCHED_CA'):
+        (self.module / 'kernel/t9015rate.ko').write_bytes(b'damaged')
+        with self.assertRaisesRegex(ValueError, 'kernel helper'):
             builder.build(self.root)
         self.assertEqual(previous, output.read_bytes())
 
@@ -118,6 +121,44 @@ class PackageTests(unittest.TestCase):
         (self.module / 'service.sh').unlink()
         with self.assertRaises(FileNotFoundError):
             builder.build(self.root)
+
+    def test_boot_patch_matches_the_offline_hal_patchers(self):
+        """Give both patchers one synthetic HAL and require identical output."""
+        sys.path.insert(0, str(ROOT))
+        self.addCleanup(sys.path.remove, str(ROOT))
+        shell = (ROOT / 'module/common/dtshd.sh').read_text(encoding='utf-8')
+        compat = (ROOT / 'module/common/compat.sh').read_text(encoding='utf-8')
+        body = re.search(r'^patch_hal\(\) \{\n(.*?)^\}', shell, re.S | re.M).group(1).replace('\\\n', ' ')
+        sites = re.findall(r'patch_at "\$2" \$\(\((\w+)\)\)\s+(\w+)\s+([\w${}]+)', body)
+        self.assertEqual(len(sites), 3)
+        for variant, script, prefix in (('CA', 'patch_hal', ''), ('US', 'patch_hal_us', 'US_')):
+            with self.subTest(variant=variant):
+                values = dict(re.findall(r'(code|call|gate)=(\w+)', re.search(
+                    rf'HAL_STOCK_{variant}"\)(.*?);;', body).group(1)))
+                patcher = importlib.import_module(script)
+                for kind in ('STOCK', 'PATCHED'):
+                    self.assertIn(f"HAL_{kind}_{variant}={getattr(patcher, f'{prefix}{kind}_SHA256')}\n", compat)
+                edits = [(int(values.get(at, at), 16), bytes.fromhex(old),
+                          bytes.fromhex(new.replace('${call}', values['call']))) for at, old, new in sites]
+                stock = bytearray(1024 * 1024)
+                for offset, old, _ in edits:
+                    stock[offset:offset + len(old)] = old
+                # The US patcher also decodes the original LDR and its literal.
+                code = int(values['code'], 16)
+                stock[code + 4:code + 8] = bytes.fromhex('41f29721')
+                stock[code + 0x12:code + 0x14] = bytes.fromhex('454a')
+                pool = ((code + 0x16) & ~3) + 0x45 * 4
+                stock[pool:pool + 4] = ((0x47413 - (code + 0x20000 + 0x1c)) & 0xffffffff).to_bytes(4, 'little')
+                expected = bytearray(stock)
+                for offset, _, new in edits:
+                    expected[offset:offset + len(new)] = new
+                source, output = self.root / 'stock.so', self.root / 'patched.so'
+                source.write_bytes(stock)
+                pins = {f'{prefix}STOCK_SHA256': hashlib.sha256(stock).hexdigest(),
+                        f'{prefix}PATCHED_SHA256': hashlib.sha256(expected).hexdigest()}
+                with patch.multiple(patcher, **pins), patch('builtins.print'):
+                    patcher.patch(str(source), str(output))
+                self.assertEqual(output.read_bytes(), expected)
 
     def test_optimized_python_cannot_skip_input_checks(self):
         source, output = self.root / 'in.so', self.root / 'out.so'

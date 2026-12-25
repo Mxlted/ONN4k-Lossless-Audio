@@ -1,4 +1,5 @@
 . "$MODPATH/common/compat.sh"
+. "$MODPATH/common/dtshd.sh"
 
 ui_print "- onn 4K Pro Lossless Audio Passthrough"
 ui_print "- TrueHD/Atmos + DTS-HD MA/DTS:X"
@@ -18,12 +19,13 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
 	droidaudio_running || abort "! Cannot confirm init.svc.droidaudio is running. Check the service before installing."
 fi
 
-case "$(hal_variant)" in
-ca) src=audio.primary.amlogic.patched.so; expected=$HAL_PATCHED_CA ;;
-us) src=audio.primary.amlogic.patched.us.so; expected=$HAL_PATCHED_US ;;
-*) abort "! Unknown audio HAL." ;;
+# Try the boot-time patch on a scratch copy. During an upgrade the running
+# module's mount hides the stock HAL, so the next boot checks it instead.
+case "$(file_hash "$AUDIO_HAL")" in
+"$HAL_STOCK_CA"|"$HAL_STOCK_US")
+	patch_hal "$AUDIO_HAL" "$MODPATH/hal/check.so" || abort "! Could not patch a copy of the audio HAL. Nothing was changed."
+	rm -f "$MODPATH/hal/check.so" ;;
 esac
-[ "$(file_hash "$MODPATH/hal/$src")" = "$expected" ] || abort "! Damaged or missing audio HAL."
 
 ui_print "- Supported: $(getprop ro.product.device), kernel $(uname -r)"
 ui_print "- Nothing is written to system partitions. Changes are made"

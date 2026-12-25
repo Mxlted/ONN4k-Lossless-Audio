@@ -1,6 +1,8 @@
-# DTS-HD MA lossless over HDMI HBR. Sourced by apply.sh.
+# DTS-HD patches, made to copies of the box's own libraries.
 #
-# Two pieces, applied together or not at all:
+# patch_hal lets Android see DTS-HD. The module needs it and stops without it.
+#
+# DTS-HD MA lossless over HDMI HBR is two more pieces, applied together or not at all:
 #   1. libamladecs.so (the Amlogic decoder wrapper): copy the device's own file, verify every
 #      original byte, patch 3 spots, mount the copy. file offset = VA - 0x10000
 #        0x6490  MOV.W R0,#0xB000000 -> #0xC000000   raw inner format DTS -> DTS_HD
@@ -47,6 +49,27 @@ patch_at() {
 	[ "$(bytes_at "$f" "$off" $((${#old} / 2)))" = "$old" ] || return 1
 	hex2bin "$new" | "$BB" dd of="$f" bs=1 seek="$off" conv=notrunc 2>/dev/null || return 1
 	[ "$(bytes_at "$f" "$off" $((${#new} / 2)))" = "$new" ]
+}
+
+# patch_hal STOCK COPY -> 0 only if COPY is the exact pinned result. Same edits as patch_hal.py
+# and patch_hal_us.py. The US code sits 8 bytes lower and its __strlen_chk call differs by one byte.
+#   1. log format string -> "dtshd;"
+#   2. dead logging code -> append that string to hdmi_encodings if the receiver supports DTS-HD
+#   3. CBZ -> NOP so DTS-HD is reported in sup_formats
+patch_hal() {
+	local expected code call gate
+	case "$(file_hash "$1")" in
+	"$HAL_STOCK_CA") expected=$HAL_PATCHED_CA code=0x7ab9a call=f4 gate=0x86f22 ;;
+	"$HAL_STOCK_US") expected=$HAL_PATCHED_US code=0x7ab92 call=f0 gate=0x86f1a ;;
+	*) return 1 ;;
+	esac
+	cp "$1" "$2" &&
+		patch_at "$2" $((0x37413)) 5b25733a25645d2061746d6f73203d2025642c206b6579733a205b25735d00 \
+			64747368643b00000000000000000000000000000000000000000000000000 &&
+		patch_at "$2" $((code)) 95f8c400 \
+			95f8740060b120464ff480719ff0${call}ee20444ff0ff31444a7a4401f066fd06e705e7 &&
+		patch_at "$2" $((gate)) 50b1 00bf &&
+		[ "$(file_hash "$2")" = "$expected" ]
 }
 
 stage_dtshd() {

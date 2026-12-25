@@ -14,12 +14,49 @@ if stage_dtshd; then die "accepted mismatched wrapper"; fi
 cp "$root/good" "$AMLADECS"
 echo "DTS wrapper checks passed"
 
+# Build each supported HAL from a synthetic stock file. No vendor code needed.
+for variant in ca us; do
+	make_hal "$AUDIO_HAL" "$variant"
+	cp "$AUDIO_HAL" "$root/expected"
+	patch_expected "$root/expected" "$variant"
+	stock=$(file_hash "$AUDIO_HAL")
+	patched=$(file_hash "$root/expected")
+	if [ "$variant" = ca ]; then
+		HAL_STOCK_CA=$stock HAL_PATCHED_CA=$patched
+	else
+		HAL_STOCK_US=$stock HAL_PATCHED_US=$patched
+	fi
+	stage_hal || die "$variant HAL rejected"
+	cmp "$GEN_HAL" "$root/expected" || die "wrong $variant HAL"
+	eq "$(file_hash "$AUDIO_HAL")" "$stock"
+	rm "$GEN_HAL"
+
+	# An unknown build, a wrong result and a wrong byte at any site must all
+	# leave nothing to mount. Repin the damaged copy to reach the byte checks.
+	echo changed >> "$AUDIO_HAL"
+	if stage_hal; then die "accepted unknown $variant HAL"; fi
+	make_hal "$AUDIO_HAL" "$variant"
+	if (HAL_PATCHED_CA=wrong HAL_PATCHED_US=wrong; stage_hal); then die "accepted wrong $variant result"; fi
+	if [ "$variant" = ca ]; then sites='0x37413 0x7ab9a 0x86f22'; else sites='0x37413 0x7ab92 0x86f1a'; fi
+	for site in $sites; do
+		make_hal "$AUDIO_HAL" "$variant"
+		put "$AUDIO_HAL" "$site" 00
+		if (HAL_STOCK_CA=$(file_hash "$AUDIO_HAL"); HAL_STOCK_US=$HAL_STOCK_CA
+			[ "$variant" = ca ] || HAL_STOCK_CA=other
+			stage_hal); then die "accepted $variant HAL damaged at $site"; fi
+	done
+	make_hal "$AUDIO_HAL" "$variant"
+	if (cp() { return 1; }; stage_hal); then die "accepted failed $variant copy"; fi
+	[ ! -e "$GEN_HAL" ] && [ ! -e "$GEN_HAL.new" ] || die "left a rejected $variant HAL behind"
+done
+echo "HAL patch checks passed for both variants"
+
 # Exercise real apply/rollback flow. Only eligibility and system I/O are mocked.
 compat_check() { return 0; }
 mkdir -p "$PROC/asound"
 echo AMLAUGESOUND > "$PROC/asound/cards"
 settings_overlay_compatible() { return 1; }
-HAL_STOCK_CA=$(file_hash "$AUDIO_HAL")
+make_hal "$AUDIO_HAL" ca
 echo '{}' > "$AML_CONFIG"
 echo running > "$root/audioserver"
 echo running > "$root/vendor.audio-hal"

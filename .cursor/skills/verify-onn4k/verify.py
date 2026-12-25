@@ -103,11 +103,11 @@ def build(work, run, log, *, rebuild=False):
 
     require(checksum == digest(run / output.name), "Rebuild differs from launch ZIP")
     print(f"Rebuild excluded disable and matched launch ZIP: {checksum}", file=log)
-    hal = work / "module/hal/audio.primary.amlogic.patched.so"
-    print("Appending one byte to the scratch CA HAL", file=log)
-    with hal.open("ab") as f:
+    helper = work / "module/kernel/t9015rate.ko"
+    print("Appending one byte to the scratch kernel helper", file=log)
+    with helper.open("ab") as f:
         f.write(b"!")
-    invoke(work, log, sys.executable, BUILDER, expected_error=b"does not match HAL_PATCHED_CA")
+    invoke(work, log, sys.executable, BUILDER, expected_error=b"Expected the original t9015rate kernel helper")
     require(digest(output) == checksum, "Failed build replaced the previous ZIP")
     print(f"After rejection the scratch ZIP still hashes to {checksum}", file=log)
 
@@ -148,7 +148,7 @@ def main():
     commands.add_parser("launch", help="build once and print a new evidence path")
     for name, help_text in (
         ("doctor", "compare the retained ZIP to this checkout without writing"),
-        ("package", "test reproducibility and rejection of a damaged HAL"),
+        ("package", "test reproducibility and rejection of a damaged kernel helper"),
         ("simulate", "run Linux BusyBox tests on the packaged module"),
     ):
         commands.add_parser(name, help=help_text).add_argument("run", type=Path, help="path from launch")

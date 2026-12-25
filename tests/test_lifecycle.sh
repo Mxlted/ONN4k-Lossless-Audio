@@ -91,8 +91,9 @@ touch "$SIM/disable_while_waiting"
 [ -e "$SIM/delayed" ] && [ ! -e "$state/apply.pending" ] || die "missing normal boot delay"
 rm "$mod/disable" "$SIM/delayed" "$SIM/disable_while_waiting"
 
-# Exercise customize.sh with the real CA and US patched file hashes. The
-# mock firmware is eligible, but a Binder reply cannot replace init state.
+# Exercise customize.sh with a visible stock HAL and with the running
+# module's patched HAL. The mock firmware is eligible, but a Binder reply
+# cannot replace init state.
 # shellcheck disable=SC2329 # Magisk callbacks called by the sourced installer
 (
 	MODPATH=$mod
@@ -100,8 +101,17 @@ rm "$mod/disable" "$SIM/delayed" "$SIM/disable_while_waiting"
 	abort() { echo "$*"; exit 1; }
 	set_perm_recursive() { touch "$SIM/permissions"; }
 	set_perm() { :; }
-	for variant in patched patched.us; do
-		cp "$mod/hal/audio.primary.amlogic.$variant.so" "$SIM/visible_hal"
+	for variant in stock patched; do
+		echo "$variant" > "$SIM/visible_hal"
+		pin=$(sha256sum "$SIM/visible_hal" | cut -d' ' -f1)
+		cp "$mod/common/compat.sh" "$SIM/compat"
+		cp "$mod/common/dtshd.sh" "$SIM/dtshd"
+		sed -i "s|^HAL_$(echo "$variant" | tr a-z A-Z)_US=.*|HAL_$(echo "$variant" | tr a-z A-Z)_US=$pin|" "$mod/common/compat.sh"
+		# The runtime tests cover the edits. Here check only when they run.
+		cat >> "$mod/common/dtshd.sh" <<'PATCH'
+patch_hal() { [ "$1" = "$AUDIO_HAL" ] && [ ! -e "$SIM/bad_patch" ] && echo x > "$2" && echo x >> "$SIM/patches"; }
+PATCH
+		: > "$SIM/patches"
 		touch "$SIM/hide_service"
 		if (. "$mod/customize.sh") > "$SIM/installer"; then die "installed without DroidAudio"; fi
 		grep -q 'init.svc.droidaudio' "$SIM/installer" || die "wrong installer rejection"
@@ -109,10 +119,23 @@ rm "$mod/disable" "$SIM/delayed" "$SIM/disable_while_waiting"
 		rm "$SIM/hide_service"
 		(. "$mod/customize.sh") || die "failed eligible $variant installer"
 		rm "$SIM/permissions"
+		[ ! -e "$mod/hal/check.so" ] || die "installer kept its scratch HAL"
+		if [ "$variant" = stock ]; then
+			[ "$(wc -l < "$SIM/patches")" -eq 1 ] || die "installer skipped the patch check"
+			touch "$SIM/bad_patch"
+			if (. "$mod/customize.sh") > "$SIM/installer"; then die "installed with an unpatchable HAL"; fi
+			grep -q 'Could not patch' "$SIM/installer" || die "wrong patch rejection"
+			[ ! -e "$SIM/permissions" ] || die "installer changed permissions after a failed patch"
+			rm "$SIM/bad_patch"
+		else
+			[ ! -s "$SIM/patches" ] || die "tried to patch the running module's HAL"
+		fi
+		mv "$SIM/compat" "$mod/common/compat.sh"
+		mv "$SIM/dtshd" "$mod/common/dtshd.sh"
 	done
 	rm "$SIM/visible_hal"
 )
-echo "Installer service check passed for both patched HAL variants"
+echo "Installer checks passed for a stock HAL and an upgrade"
 echo "test|$(sed -n 's/^versionCode=//p' "$mod/module.prop")" > "$state/failed_fingerprint"
 "$bb" sh "$mod/action.sh" --diagnose > "$SIM/diagnosis" 2>/dev/null
 grep -q 'Apply locked out:  yes' "$SIM/diagnosis" || die "lockout diagnostic"

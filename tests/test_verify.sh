@@ -64,7 +64,9 @@ PENDING=$STATE/pending
 FAILED_BUILD=$STATE/lock
 LOG=$STATE/log
 T9015_KO=$SIM/codec
-AUDIO_HAL=$MODDIR/hal/audio.primary.amlogic.patched.us.so
+AUDIO_HAL=$SIM/hal
+echo "$TRUEHD_PROP" > "$AUDIO_HAL"
+HAL_PATCHED_US=$(file_hash "$AUDIO_HAL")
 POLICY=$SIM/policy
 AML_CONFIG=$SIM/aml
 AMLADECS=$SIM/wrapper

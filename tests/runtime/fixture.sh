@@ -28,6 +28,26 @@ eq() { [ "$1" = "$2" ] || die "expected '$2', got '$1'"; }
 sleep() { :; }
 sync() { :; }
 chcon() { [ ! -e "$root/label_error" ]; }
+# Write only the original bytes at a build's three HAL patch sites. These
+# offsets are listed separately from patch_hal so a typo there is caught.
+put() { hex2bin "$3" | "$real_bb" dd of="$1" bs=1 seek="$(($2))" conv=notrunc 2>/dev/null; }
+make_hal() {
+	local code=0x7ab9a gate=0x86f22
+	if [ "$2" = us ]; then code=0x7ab92 gate=0x86f1a; fi
+	"$real_bb" dd if=/dev/zero bs=1024 count=544 of="$1" 2>/dev/null
+	put "$1" 0x37413 5b25733a25645d2061746d6f73203d2025642c206b6579733a205b25735d00
+	put "$1" "$code" 95f8c40041f29721
+	put "$1" "$gate" 50b1
+}
+patch_expected() {
+	local code=0x7ab9a gate=0x86f22 text=95f8740060b120464ff480719ff0f4ee20444ff0ff31444a7a4401f066fd06e705e7
+	if [ "$2" = us ]; then
+		code=0x7ab92 gate=0x86f1a text=95f8740060b120464ff480719ff0f0ee20444ff0ff31444a7a4401f066fd06e705e7
+	fi
+	put "$1" 0x37413 64747368643b00000000000000000000000000000000000000000000000000
+	put "$1" "$code" "$text"
+	put "$1" "$gate" 00bf
+}
 # Simulate only namespace entry. All parsing, byte patching and verification
 # use the real BusyBox applets.
 test_bb() {

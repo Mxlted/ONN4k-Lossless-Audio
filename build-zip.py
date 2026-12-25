@@ -14,11 +14,9 @@ TEXT = (
     'common/compat.sh', 'common/mode.sh', 'common/apply.sh', 'common/dtshd.sh',
     'common/policy.awk', 'common/home.sh', 'common/paused.awk', 'common/watch.sh',
 )
-HALS = {'hal/audio.primary.amlogic.patched.so': 'HAL_PATCHED_CA',
-        'hal/audio.primary.amlogic.patched.us.so': 'HAL_PATCHED_US'}
 DECODER = 'hal/libHwAudio_dtshd.so'
 HELPER = 'common/PausedTrack.jar'
-BINARY = (*HALS, DECODER, HELPER, 'kernel/t9015rate.ko',
+BINARY = (DECODER, HELPER, 'kernel/t9015rate.ko',
           'system/product/overlay/OnnTrueHDSettingsOverlay.apk')
 
 
@@ -39,11 +37,6 @@ def payload(root=ROOT):
     version = prop['version']
     if not re.fullmatch(r'v[\w.-]+', version):
         raise ValueError('Invalid version in module.prop')
-    compat = entries['common/compat.sh'].decode().splitlines()
-    for name, constant in HALS.items():
-        digest = hashlib.sha256(entries[name]).hexdigest()
-        if f'{constant}={digest}' not in compat:
-            raise ValueError(f'{name} does not match {constant}')
     rebuilt = root / 'src/dtshd/libHwAudio_dtshd.so'
     if rebuilt.exists() and rebuilt.read_bytes() != entries[DECODER]:
         raise ValueError('Stale decoder in module/. Run sh src/dtshd/build.sh --install')
@@ -67,7 +60,6 @@ def validate_archive(archive):
         'common/apply.sh', 'common/compat.sh', 'common/dtshd.sh', 'common/mode.sh',
         'common/watch.sh', 'common/home.sh', 'common/paused.awk', 'common/policy.awk',
         'common/PausedTrack.jar', 'kernel/t9015rate.ko', 'hal/libHwAudio_dtshd.so',
-        'hal/audio.primary.amlogic.patched.so', 'hal/audio.primary.amlogic.patched.us.so',
         'system/product/overlay/OnnTrueHDSettingsOverlay.apk',
     }
     names = archive.namelist()

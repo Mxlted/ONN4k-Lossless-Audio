@@ -69,15 +69,14 @@ used the US unit with Plex 2026.24.0, Stremio 1.14.1 and SmartTube.
 | Magisk | 30.7 | 30.7 |
 
 The kernel is the same on both, but the firmware builds differ, and so do their
-audio HALs (`audio.primary.amlogic.so`), so a single patched binary can't serve
-both.
+audio HALs (`audio.primary.amlogic.so`), so each needs its own patch offsets.
 
 ### HAL version check
 
-The module ships a patched HAL for each build and, at every boot, hashes the
-device's stock HAL (SHA-256) and picks the matching one. **If the hash matches
-neither known build, the module installs nothing and changes nothing** (it fails
-closed), so it can't break an unrecognised firmware. The `libamladecs.so`
+The module contains no vendor HAL. At every boot it hashes the device's stock
+HAL (SHA-256), patches a copy and checks that the result is the exact tested
+build. **If either hash is wrong, the module installs nothing and changes
+nothing** (it fails closed), so it can't break an unrecognised firmware. The `libamladecs.so`
 patches are likewise byte-verified before being applied and skipped on any
 mismatch.
 
@@ -182,7 +181,7 @@ HDMI transmitter is told `CT_DTS_HD`, and the receiver locks to DTS-HD MA.
 ### Regenerating the pieces
 
 ```
-# audio.primary.amlogic.so (the HAL): 2 patches, step 1 above
+# audio.primary.amlogic.so (the HAL): same patches the module makes at boot, step 1 above
 python3 patch_hal.py <stock-CA-HAL> <out>      # Canadian HAL
 python3 patch_hal_us.py <stock-US-HAL> <out>   # US HAL
 
@@ -246,10 +245,10 @@ see [how to disable this module over ADB](docs/playback-and-recovery.md#removing
 ## Source
 
 - `module/` — the Magisk module
-- `module/hal/` — the patched audio HALs (Canadian and US) and the replacement DTS decoder
+- `module/hal/` — the replacement DTS decoder
 - `module/common/mode.sh` — output selection and recovery after delayed DroidAudio writes
-- `module/common/dtshd.sh` — boot-time patching/mounting of the DTS-HD pieces
-- `patch_hal.py`, `patch_hal_us.py` — reproduce the patched HALs from the stock binaries
+- `module/common/dtshd.sh` — boot-time patching of the audio HAL and the DTS-HD pieces
+- `patch_hal.py`, `patch_hal_us.py` — make the same HAL patches on a computer
 - `src/dtshd/` — replacement DTS decoder source, wrapper patcher, and reverse-engineering notes
 - `src/recovery/` — Android helper for paused media sessions and silent PCM
 - `src/kernel/` — the 192 kHz kernel helper and how to build it

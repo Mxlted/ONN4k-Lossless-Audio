@@ -10,15 +10,9 @@ finalize() {
 }
 
 stage_hal() {
-	local src expected
-	case "$(file_hash "$AUDIO_HAL")" in
-	"$HAL_STOCK_CA") src=audio.primary.amlogic.patched.so; expected=$HAL_PATCHED_CA ;;
-	"$HAL_STOCK_US") src=audio.primary.amlogic.patched.us.so; expected=$HAL_PATCHED_US ;;
-	*) return 1 ;;
-	esac
-	cp "$MODDIR/hal/$src" "$GEN_HAL.new" &&
-		[ "$(file_hash "$GEN_HAL.new")" = "$expected" ] &&
-		finalize "$GEN_HAL" vendor_file
+	patch_hal "$AUDIO_HAL" "$GEN_HAL.new" && finalize "$GEN_HAL" vendor_file && return 0
+	rm -f "$GEN_HAL.new"
+	return 1
 }
 
 policy_complete() {
@@ -388,7 +382,7 @@ apply_main() {
 		configured=1
 	fi
 	ATTEMPT_KEY=$(build_key)
-	stage_hal || fail "could not verify and stage the matching audio HAL"
+	stage_hal || fail "could not patch and stage a copy of the audio HAL"
 	if ! policy_complete "$POLICY"; then
 		make_policy || fail "unrecognized or incomplete audio policy"
 		need_policy=1

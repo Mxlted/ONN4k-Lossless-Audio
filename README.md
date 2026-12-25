@@ -1,8 +1,8 @@
 # onn 4K Pro — Full Lossless Audio Passthrough
 
-### [Download onn-lossless-passthrough-v2.4.2.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.2/onn-lossless-passthrough-v2.4.2.zip)
+### [Download onn-lossless-passthrough-v2.4.3.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.3/onn-lossless-passthrough-v2.4.3.zip)
 
-[Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4.2) · [Setup and troubleshooting](docs/playback-and-recovery.md)
+[Install](#install) · [Release notes](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/tag/v2.4.3) · [Setup and troubleshooting](docs/playback-and-recovery.md)
 
 **Switch between two passthrough players without losing Atmos.** Press
 **Home** during playback, start a title in the other app, then return to
@@ -11,9 +11,9 @@ the first player and press **Play**. On the US onn 4K Pro we verified
 The module also handles stereo apps such as SmartTube and checks direct
 app switches. Recovery uses the paused track and player controls in any app.
 
-**v2.4.2 restores stereo after leaving Plex even if VLC left an empty
-track in the background.** Android can report that track as playing.
-The listener now checks whether it ever received audio.
+**v2.4.3 patches your box's own audio HAL at each boot** instead of shipping
+patched vendor files. Playback is the same as v2.4.2, which restored stereo
+after leaving Plex even if VLC left an empty track in the background.
 
 Stremio’s built-in VLC player can still hold its own bitstream open or return
 with a black screen. Use ExoPlayer when available, or back out and reopen
@@ -93,7 +93,7 @@ If you have the older **TrueHD/Atmos Passthrough** module installed, disable it
 and reboot first. Existing **Lossless Audio Passthrough** installs update in place.
 
 1. Make sure your onn 4K Pro is rooted with Magisk. See the [upstream root guide](https://github.com/kushmint/onn-4k-pro-2026-unlock-root).
-2. Flash [onn-lossless-passthrough-v2.4.2.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.2/onn-lossless-passthrough-v2.4.2.zip) in Magisk and reboot.
+2. Flash [onn-lossless-passthrough-v2.4.3.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.3/onn-lossless-passthrough-v2.4.3.zip) in Magisk and reboot.
 3. Allow about a minute for the audio services to restart. Audio cuts out briefly.
 4. Fresh installs select **Passthrough**. Upgrades keep your output mode.
    Use **Action** in Magisk to check or change it.
@@ -103,8 +103,8 @@ receiver — it should show the full lossless format instead of PCM or a lossy
 re-encode. Use a player that sends the bitstream out (Nova, Kodi, VLC,
 Syncler/ExoPlayer all do).
 
-Releases after v2.4.2 can update from the Modules tab in Magisk. Flash the
-first one by hand, since v2.4.2 and earlier don't check for updates.
+From v2.4.3 on, the module can update from the Modules tab in Magisk. Flash
+v2.4.3 by hand, since v2.4.2 and earlier don't check for updates.
 
 To build the ZIP yourself, run `python3 build-zip.py`.
 

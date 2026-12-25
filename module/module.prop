@@ -1,7 +1,7 @@
 id=onn_lossless_passthrough
 name=onn 4K Pro Lossless Audio Passthrough
-version=v2.4.2
-versionCode=24
+version=v2.4.3
+versionCode=25
 author=kushmint
 description=TrueHD/Atmos and DTS-HD MA lossless bitstreaming over HDMI on the onn 4K Pro (2026, S905X5M). Applies after boot, in memory only.
 updateJson=https://raw.githubusercontent.com/Mxlted/ONN4k-Lossless-Audio/main/update.json

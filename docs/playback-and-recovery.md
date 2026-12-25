@@ -3,7 +3,7 @@
 [Install](#install) · [Home recovery](#audio-after-pressing-home) · [HAL recovery](#hal-recovery) · [ADB verification](#adb-verification) · [Removal](#removing-it)
 
 This release, earlier test builds and [upstream v2.3](https://github.com/kushmint/ONN4k-Lossless-Audio/releases/tag/v2.3)
-share a Magisk module ID. Flash v2.4.2 (Magisk version code 24) over an
+share a Magisk module ID. Flash v2.4.3 (Magisk version code 25) over an
 existing Lossless Audio Passthrough installation to update in place.
 
 ## Install
@@ -11,8 +11,8 @@ existing Lossless Audio Passthrough installation to update in place.
 1. Check your [firmware](../README.md#tested-on) and make sure Magisk is installed.
    Existing **Lossless Audio Passthrough** installs update in place.
    If you use the older **TrueHD/Atmos Passthrough** module, disable it and reboot first.
-2. Download [onn-lossless-passthrough-v2.4.2.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.2/onn-lossless-passthrough-v2.4.2.zip)
-   or run `python build-zip.py` from the v2.4.2 checkout. Flash the module
+2. Download [onn-lossless-passthrough-v2.4.3.zip](https://github.com/Mxlted/ONN4k-Lossless-Audio/releases/download/v2.4.3/onn-lossless-passthrough-v2.4.3.zip)
+   or run `python build-zip.py` from the v2.4.3 checkout. Flash the module
    ZIP in Magisk and reboot.
 3. Audio cuts out briefly while the module restarts the audio services.
    Check the module description after boot. On a fresh install the module

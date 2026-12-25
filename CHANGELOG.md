@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.4.3
+- Patch a copy of the box's own audio HAL at each boot instead of shipping
+  two patched vendor files. The result is byte-for-byte the same HAL as in
+  v2.4.2, so playback is unchanged. The ZIP drops from 1.3 MB to about 53 KB.
+- Check for updates from the Modules tab in Magisk. Flash this version by
+  hand to get later ones there. Magisk version code 25.
+
 ## v2.4.2
 - Restore stereo after leaving a Dolby or DTS player even when Android
   still lists an empty VLC track as playing. Magisk version code 24.

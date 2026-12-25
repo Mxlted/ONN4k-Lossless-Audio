@@ -1,5 +1,6 @@
 """Host-only checks for the Magisk archive and offline patch guards."""
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -87,6 +88,25 @@ class PackageTests(unittest.TestCase):
         (self.module / 'kernel/t9015rate.ko').write_bytes(b'wrong kernel helper')
         with self.assertRaisesRegex(ValueError, 'kernel helper'):
             builder.build(self.root)
+
+    def test_update_metadata_points_to_a_matching_release(self):
+        repo = 'https://github.com/Mxlted/ONN4k-Lossless-Audio'
+        raw = 'https://raw.githubusercontent.com/Mxlted/ONN4k-Lossless-Audio/main/'
+        lines = (ROOT / 'module/module.prop').read_text(encoding='utf-8').splitlines()
+        prop = dict(line.split('=', 1) for line in lines)
+        update = json.loads((ROOT / 'update.json').read_text(encoding='utf-8'))
+        version, code = update['version'], update['versionCode']
+        self.assertEqual(prop['updateJson'], raw + 'update.json')
+        self.assertEqual(update['changelog'], raw + 'CHANGELOG.md')
+        self.assertEqual(update['zipUrl'],
+                         f'{repo}/releases/download/{version}/onn-lossless-passthrough-{version}.zip')
+        # The checkout can be ahead of the last release, never behind it.
+        self.assertIs(type(code), int)
+        self.assertLessEqual(code, int(prop['versionCode']))
+        if code == int(prop['versionCode']):
+            self.assertEqual(version, prop['version'])
+        changelog = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8').splitlines()
+        self.assertIn(f'## {version}', changelog)
 
     def test_catches_missing_script_and_stale_native_build(self):
         rebuilt = self.root / 'src/dtshd/libHwAudio_dtshd.so'

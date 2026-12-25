@@ -308,6 +308,9 @@ The same project informed the startup, monitoring, verification and uninstall ch
 
 ## Host tests
 
+[GitHub Actions](../.github/workflows/tests.yml) runs these on pull requests
+and on every push to `main`.
+
 The runtime tests run entirely in a temporary directory with simulated Android
 commands. Run an individual group by appending `policy`, `handoff`, `players`,
 `hal` or `boot` to `busybox ash tests/test_runtime.sh`. Each group has its
@@ -331,3 +334,13 @@ build/test/dts
 javac --release 11 -d build/test src/recovery/PausedTrack.java tests/PausedTrackTest.java
 java -cp build/test PausedTrackTest
 ```
+
+## Publishing an update
+
+Magisk reads [update.json](../update.json) from `main`. Change it last, because
+users are offered the update as soon as it lands there.
+
+1. Raise `version` and `versionCode` in `module/module.prop`, update the version
+   check in `tests/test_package.py` and add a `CHANGELOG.md` entry.
+2. Build the ZIP and publish it in a GitHub release tagged with that version.
+3. Set `version`, `versionCode` and `zipUrl` in `update.json`, then push to `main`.

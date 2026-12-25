@@ -1,0 +1,55 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+# Same commands as "Host tests" in docs/playback-and-recovery.md. Android is
+# simulated. A pass does not confirm receiver lock or playback on a device.
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static clang openjdk-17-jdk-headless
+      - name: Packaging, policy and ADB tool
+        run: python3 -m unittest discover -v tests
+      - name: Build the Magisk ZIP
+        run: python3 build-zip.py
+      - name: Module scripts under BusyBox
+        if: ${{ !cancelled() }}
+        run: busybox ash tests/test_runtime.sh
+      - name: Service lifecycle
+        if: ${{ !cancelled() }}
+        run: busybox ash tests/test_lifecycle.sh
+      - name: On-device probe
+        if: ${{ !cancelled() }}
+        run: busybox ash tests/test_verify.sh
+      - name: DTS decoder with sanitizers
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p build/test
+          clang -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -fno-sanitize-recover=all tests/test_dtshd.c src/dtshd/dtshd_passthrough.c -o build/test/dts
+          build/test/dts
+      - name: Home recovery helper
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p build/test
+          javac --release 11 -d build/test src/recovery/PausedTrack.java tests/PausedTrackTest.java
+          java -cp build/test PausedTrackTest
